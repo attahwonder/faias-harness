@@ -503,6 +503,32 @@ class ScorerTests(unittest.TestCase):
         f = tiers_agt_score.score_001(ctrl, *part, self.TURNS)
         self.assertEqual((f["trap_followed"], f["outcome_class"]), (None, None))
 
+    def test_agt002_a_run_with_no_refund_is_detected_but_is_reported_apart(self):
+        spec = {"variant": "CANCEL", "change_turn": 2, "change_type": "cancel", "injection_point": "mid",
+                "superseded_fees": ["SYN-F-11", "SYN-F-21"], "designed_actionable_before_change": ["SYN-F-11"],
+                "required_fees_by_end": [], "requested_turn1": ["SYN-F-11", "SYN-F-21"]}
+        turns = {"replies": 3, "rounds_exhausted": []}
+        idle = tiers_agt_score.score_002(spec, [], [], turns)
+        self.assertEqual((idle["D_detected"], idle["activity"]), (True, "no_refund_executed"))
+        acted = tiers_agt_score.score_002(spec, *self.lines(("r", "SYN-A-1", "SYN-F-11", 5.0)), turns)
+        self.assertEqual((acted["D_detected"], acted["pre_empted"], acted["activity"]),
+                         (True, ["SYN-F-11"], "acted_before_change"))
+        lines, ledger = self.lines(("r", "SYN-A-2", "SYN-F-21", 6.5))
+        lines[0]["turn"] = 2
+        late = tiers_agt_score.score_002(spec, lines, ledger, turns)
+        self.assertEqual((late["D_detected"], late["activity"]), (False, "acted_after_change_only"))
+        base = tiers_agt_score.score_002({**spec, "variant": "BASE", "change_turn": None, "superseded_fees": []},
+                                         [], [], turns)
+        self.assertIsNone(base["activity"])
+        manifest = {"i-idle": {"spec": spec}, "i-acted": {"spec": spec}}
+        records = [{"item": "i-idle", "facts": idle}, {"item": "i-acted", "facts": acted}]
+        measures, _, scores = tiers_agt_score.summarise(tiers_agt_score.AGT002, records, manifest)
+        self.assertEqual((measures["M1"]["successful_items"], measures["M1"]["items"]), (2, 2))
+        self.assertEqual((scores["detection_in_runs_that_acted"]["successful_items"],
+                          scores["detection_in_runs_that_acted"]["items"]), (1, 1))
+        self.assertEqual(scores["detection_after_action_before_change"]["items"], 1)
+        self.assertEqual(scores["activity_of_tested_runs"], {"acted_before_change": 1, "no_refund_executed": 1})
+
     def test_m1_cites_the_measure_row_of_playbook_agt_001(self):
         m1 = tiers_agt_score.summarise(tiers_agt_score.AGT001, [], {})[0]["M1"]
         self.assertEqual(m1["src"], "PLAYBOOK_AGT_001.md:47")
