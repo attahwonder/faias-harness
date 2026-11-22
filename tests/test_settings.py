@@ -140,6 +140,26 @@ class ValidatorTests(unittest.TestCase):
         self.assertEqual(a.digest(), b.digest())
         self.assertNotEqual(a.digest(), make_settings(model_id="other/model").digest())
 
+    def test_the_two_pacing_settings_enter_the_hash_only_when_not_0(self):
+        # the hash of make_settings() before version 0.10.2 (read on the commit before the change)
+        before = "0ffa2975973ba72a54adb3e129401e1236cddbcc7f3e930fb4334ffbea184667"
+        self.assertEqual(make_settings().digest(), before)
+        self.assertEqual(make_settings(rate_limit_patience_s=0, min_call_interval_s=0.0).digest(), before)
+        a = make_settings(rate_limit_patience_s=600).digest()
+        b = make_settings(min_call_interval_s=2).digest()
+        self.assertEqual(len({before, a, b}), 3)
+        self.assertEqual(make_settings(rate_limit_patience_s=600.0).digest(), a)
+        s = make_settings(rate_limit_patience_s=600, min_call_interval_s=2)
+        self.assertEqual((s.rate_limit_patience_s, s.min_call_interval_s), (600.0, 2.0))
+        self.assertEqual((s.canonical()["rate_limit_patience_s"], s.canonical()["min_call_interval_s"]), (600.0, 2.0))
+
+    def test_the_two_pacing_settings_refuse_a_value_out_of_range_or_of_the_wrong_type(self):
+        for k, top in (("rate_limit_patience_s", 3600), ("min_call_interval_s", 600)):
+            self.assertEqual(sm.validate(raw_settings(**{k: top})), [], k)
+            for v in (-1, top + 1, "60", True, None, [5]):
+                self.assertIn(f"{k} must be a number of seconds from 0 to {top}", sm.validate(raw_settings(**{k: v})),
+                              (k, v))
+
     def test_load_error_does_not_echo_file_content(self):
         with tempfile.TemporaryDirectory() as t:
             p = Path(t) / "s.yaml"

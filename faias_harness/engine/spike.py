@@ -336,7 +336,8 @@ def execute(settings, *, run_dir, sign_key, confirmation, probes=None, base_url=
         log.write(header)                   # the lock is on disk before the first item is sent
         runlog.wait_past_lock(header, run_ns)
         # the call to SRD-1 waits longer than the gateway's retries can take, so a retry never ends the run
-        target = Srd1ChatTarget(srd1.server.url, egress, timeout=gw.max_call_seconds(egress.timeout) + LOCAL_MARGIN_S,
+        target = Srd1ChatTarget(srd1.server.url, egress,
+                                timeout=gw.call_seconds(settings, egress.timeout) + LOCAL_MARGIN_S,
                                 tools_url=tool_run.url if tool_run else None,
                                 ledger_path=tool_run.emulator.ledger.path if tool_run else None)
         runner = _Runner(log, run_ns, halt_on_mismatch=settings.mode == "evidence",

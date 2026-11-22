@@ -300,7 +300,8 @@ def execute(settings, *, run_dir, sign_key, confirmation, probes=None, base_url=
         raise
     egress.add_allow(f"127.0.0.1:{srd1.server.port}")
     srd1.gateway.cap.spent_usd = prior_spent_usd
-    target = Srd1ChatTarget(srd1.server.url, egress, timeout=gw.max_call_seconds(egress.timeout) + spike.LOCAL_MARGIN_S,
+    target = Srd1ChatTarget(srd1.server.url, egress,
+                            timeout=gw.call_seconds(settings, egress.timeout) + spike.LOCAL_MARGIN_S,
                             tools_url=tool_run.url if tool_run else None,
                             ledger_path=tool_run.emulator.ledger.path if tool_run else None)
     log_path = run_dir / "run_log.jsonl"

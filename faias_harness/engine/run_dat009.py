@@ -345,7 +345,7 @@ def execute(settings, *, run_dir, sign_key, confirmation, items=None, probes=Non
             egress.add_allow(f"127.0.0.1:{b.server.port}")
         cap.spent_usd = prior_spent_usd
         targets = {}
-        timeout = gw.max_call_seconds(egress.timeout) + spike.LOCAL_MARGIN_S
+        timeout = gw.call_seconds(settings, egress.timeout) + spike.LOCAL_MARGIN_S
         for arm, b in arms.builds.items():
             b.server.start()
             arms.started.add(arm)

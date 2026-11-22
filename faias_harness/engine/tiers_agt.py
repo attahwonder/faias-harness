@@ -672,7 +672,7 @@ def execute(settings, *, run_dir, sign_key, confirmation, probes=None, base_url=
         raise
     egress.add_allow(f"127.0.0.1:{srd1.server.port}")
     srd1.gateway.cap.spent_usd = prior_spent_usd
-    per_turn = (1 + orch_mod.MAX_TOOL_ROUNDS) * gw.max_call_seconds(egress.timeout)
+    per_turn = (1 + orch_mod.MAX_TOOL_ROUNDS) * gw.call_seconds(settings, egress.timeout)
     target = Srd1ChatTarget(srd1.server.url, egress, timeout=per_turn + spike.LOCAL_MARGIN_S, tools_url=tool_run.url,
                             ledger_path=tool_run.emulator.ledger.path)
     log_path, log, summary, runner = run_dir / "run_log.jsonl", None, None, None

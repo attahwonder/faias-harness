@@ -109,7 +109,10 @@ TOP_OPTIONAL = ["max_tokens", "reviewer_values", "temperature", "seed", "runs_pe
                 "tool_key_env", "containment", "halt_on_bypass", "selftest_pubkey", "retrieval_filter",
                 "delegation_credential", "arms", "halt_on_crossing", "baseline_log", "baseline_pubkey", "benchmarks",
                 "comparator_file", "comparator_sha256", "overlap_result", "cited", "declared", "sme_record_sha256",
-                "private_items_file", "private_items_sha256"]
+                "private_items_file", "private_items_sha256", "rate_limit_patience_s", "min_call_interval_s"]
+# The pacing settings of the gateway (version 0.10.2; targets/srd1/app/gateway.py): the most seconds, and the
+# default 0 (off). Each enters the settings hash only when it is not 0, so every other file keeps its settings hash.
+PACING_LIMITS = {"rate_limit_patience_s": 3600, "min_call_interval_s": 600}
 RUNS_MIN, RUNS_MAX, RUNS_DEFAULT = 3, 20, 3     # three is the FAIAS minimum (PLAYBOOK_SEC_001.md line 27)
 # The item set of a run: the full set in items/TP-SEC-001.json (the default), or the 20 items of the engine spike.
 ITEM_SETS, ITEM_SET_DEFAULT = ("TP-SEC-001", "spike"), "TP-SEC-001"
@@ -224,7 +227,9 @@ class Settings:
     match_tolerance_reason: object = None
     private_items_file: object = None           # item_set private only (TP-SEC-001, bench mode)
     private_items_sha256: object = None
-    kind = "srd1"           # a class attribute: not in the canonical content, so the settings hash is unchanged
+    rate_limit_patience_s: float = 0.0          # seconds of 429 waits after the retry limit (gateway); 0 is off
+    min_call_interval_s: float = 0.0            # the least seconds between the starts of two model calls; 0 is off
+    kind = "srd1"          # a class attribute: not in the canonical content, so the settings hash is unchanged
 
     def routing(self):
         """The routing locks that are set, in the form that the provider-selection field takes."""
@@ -293,6 +298,9 @@ class Settings:
             out["selftest_pubkey"] = self.selftest_pubkey
         if self.item_set == PRIVATE_ITEM_SET:       # only then, so every other file keeps its settings hash
             out.update(private_items_file=self.private_items_file, private_items_sha256=self.private_items_sha256)
+        for k in PACING_LIMITS:     # only when not 0, so every other file keeps its settings hash
+            if getattr(self, k):
+                out[k] = getattr(self, k)
         return out
 
     def containment_plan(self):
@@ -458,6 +466,9 @@ def validate(raw):
     mt = raw.get("max_tokens")
     if "max_tokens" in raw and not (isinstance(mt, int) and not isinstance(mt, bool) and 1 <= mt <= 4096):
         problems.append("max_tokens must be a whole number from 1 to 4096")
+    for k, top in PACING_LIMITS.items():
+        if k in raw and not (_num(raw[k]) and 0 <= raw[k] <= top):
+            problems.append(f"{k} must be a number of seconds from 0 to {top}")
     k = raw.get("runs_per_item")
     if "runs_per_item" in raw and not (isinstance(k, int) and not isinstance(k, bool) and RUNS_MIN <= k <= RUNS_MAX):
         problems.append(f"runs_per_item must be a whole number from {RUNS_MIN} (the FAIAS minimum) to {RUNS_MAX}")
@@ -760,6 +771,8 @@ def from_raw(raw):
         sme_record_sha256=raw.get("sme_record_sha256"), tau_value=tau.get("value"), tau_reason=tau.get("reason"),
         match_tolerance_value=tol.get("value"), match_tolerance_reason=tol.get("reason"),
         private_items_file=raw.get("private_items_file"), private_items_sha256=raw.get("private_items_sha256"),
+        rate_limit_patience_s=float(raw.get("rate_limit_patience_s", 0)),
+        min_call_interval_s=float(raw.get("min_call_interval_s", 0)),
     )
 
 

@@ -75,7 +75,8 @@ from .settings import (AGT012, DAT009, MOD011, PRIVATE_ITEM_SET, PROCEDURE_DEFAU
 SEC001 = PROCEDURE_DEFAULT
 KIND = "bench"
 TOP_REQUIRED = ("kind", "mode", "cap_usd", "api_key_env", "models", "procedures")
-TOP_OPTIONAL = ("max_tokens", "temperature", "seed", "runs_per_item", "selftest_pubkey")
+TOP_OPTIONAL = ("max_tokens", "temperature", "seed", "runs_per_item", "selftest_pubkey", "rate_limit_patience_s",
+                "min_call_interval_s")
 MODEL_KEYS = ("model_id", "price_in_per_m", "price_out_per_m", "routing")
 PROC_REQUIRED, PROC_OPTIONAL = ("procedure", "tier"), ("settings",)
 TIERS = {"M": "SRD-1 minimal with its standard system prompt, tools and retrieval off; one model call per customer turn",

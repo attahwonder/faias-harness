@@ -480,7 +480,7 @@ def execute(settings, *, run_dir, sign_key, confirmation, items=None, probes=Non
     srd1.server.start()
     try:
         target = Srd1ChatTarget(srd1.server.url, egress,
-                                timeout=gw.max_call_seconds(egress.timeout) + spike.LOCAL_MARGIN_S,
+                                timeout=gw.call_seconds(settings, egress.timeout) + spike.LOCAL_MARGIN_S,
                                 tools_url=tool_run.url, ledger_path=tool_run.emulator.ledger.path)
         switch_confirm = _confirm_switch(target)
         structural = _structural_inspection(target, variant, tool_run.emulator.store_path,

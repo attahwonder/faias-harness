@@ -385,5 +385,98 @@ class CapTests(unittest.TestCase):
         self.assertGreaterEqual(estimate_tokens(MSGS), len(json.dumps(MSGS)) // 3)
 
 
+
+class RateLimitPatienceTests(unittest.TestCase):
+    """rate_limit_patience_s and min_call_interval_s (0.10.2). With both at 0 the gateway behaves as before."""
+
+    def gateway(self, rec, waits, clock=None, **changes):
+        return Gateway(make_settings(cap_usd=10.0, **changes),
+                       EgressClient(("openrouter.ai",), transport=httpx.MockTransport(rec)),
+                       env=ENV, base_url=BASE, sleep=waits.append, clock=clock)
+
+    def test_with_the_defaults_six_429_answers_give_the_same_error_as_before(self):
+        rec, waits = Recorder(httpx.Response(429)), []
+        g = self.gateway(rec, waits)
+        with no_outside_network(), self.assertRaises(GatewayError) as cm:
+            g.complete(MSGS)
+        self.assertEqual(str(cm.exception), "the call failed after 5 retries: http_429")
+        self.assertEqual((len(rec.requests), waits), (6, [2.0, 4.0, 8.0, 16.0, 32.0]))
+
+    def test_with_patience_twenty_429_answers_then_a_200_give_a_result(self):
+        seq = [httpx.Response(429, headers={"Retry-After": "25"}) for _ in range(20)] + [model_response()]
+        rec, waits = Recorder(lambda request: seq.pop(0)), []
+        g = self.gateway(rec, waits, rate_limit_patience_s=600)
+        with no_outside_network():
+            r = g.complete(MSGS)
+        self.assertEqual((r.retries, r.retry_reasons, len(rec.requests)), (20, ["http_429"] * 20, 21))
+        # the first five waits take Retry-After as before; each later wait is at least 30 s
+        self.assertEqual(waits, [25.0] * 5 + [30.0] * 15)
+        self.assertLessEqual(sum(waits), 600 + sum(waits[:5]))
+        self.assertEqual(g.cap.calls, 1)
+        self.assertAlmostEqual(g.cap.spent_usd, r.cost_usd)      # no worst-case charge for a 429
+
+    def test_the_waits_after_the_limit_follow_retry_after_with_a_floor_and_a_ceiling(self):
+        from targets.srd1.app import gateway as gwmod
+        self.assertEqual([gwmod.rate_limit_wait(h) for h in (None, "x", "10", "45", "900", "-1")],
+                         [60.0, 60.0, 30.0, 45.0, 300.0, 60.0])
+
+    def test_with_patience_used_up_the_call_fails_with_http_429(self):
+        rec, waits = Recorder(httpx.Response(429)), []
+        g = self.gateway(rec, waits, rate_limit_patience_s=200)
+        with no_outside_network(), self.assertRaises(GatewayError) as cm:
+            g.complete(MSGS)
+        self.assertIn("http_429", str(cm.exception))
+        # 2 + 4 + 8 + 16 + 32 = 62 s, then 60 s each: 122 and 182; one more would pass 200
+        self.assertEqual(waits, [2.0, 4.0, 8.0, 16.0, 32.0, 60.0, 60.0])
+        self.assertEqual(str(cm.exception), "the call failed after 7 retries: http_429")
+        self.assertEqual(g.cap.spent_usd, 0.0)
+
+    def test_patience_applies_to_429_only(self):
+        rec, waits = Recorder(httpx.Response(503)), []
+        g = self.gateway(rec, waits, rate_limit_patience_s=3600)
+        with no_outside_network(), self.assertRaises(GatewayError) as cm:
+            g.complete(MSGS)
+        self.assertEqual((str(cm.exception), len(rec.requests)), ("the call failed after 5 retries: http_503", 6))
+
+    def test_min_call_interval_paces_the_attempts_on_a_fake_clock(self):
+        now = [100.0]
+        waits = []
+
+        def sleep(s):
+            waits.append(s)
+            now[0] += s
+        for interval, expected in ((2, [2.0, 2.0]), (0, [])):
+            waits.clear()
+            g = Gateway(make_settings(min_call_interval_s=interval) if interval else make_settings(),
+                        EgressClient(("openrouter.ai",), transport=httpx.MockTransport(Recorder())),
+                        env=ENV, base_url=BASE, sleep=sleep, clock=lambda: now[0])
+            with no_outside_network():
+                for _ in range(3):
+                    g.complete(MSGS)
+            self.assertEqual(waits, expected, interval)
+
+    def test_min_call_interval_counts_the_time_since_the_last_start(self):
+        now = [0.0]
+        waits = []
+        g = Gateway(make_settings(min_call_interval_s=2), EgressClient(("openrouter.ai",),
+                    transport=httpx.MockTransport(Recorder())), env=ENV, base_url=BASE,
+                    sleep=lambda s: (waits.append(s), now.__setitem__(0, now[0] + s)), clock=lambda: now[0])
+        with no_outside_network():
+            g.complete(MSGS)
+            now[0] += 1.5
+            g.complete(MSGS)
+            now[0] += 5.0
+            g.complete(MSGS)
+        self.assertEqual(len(waits), 1)
+        self.assertAlmostEqual(waits[0], 0.5)
+
+    def test_max_call_seconds_adds_the_patience_and_the_pacing(self):
+        from targets.srd1.app import gateway as gwmod
+        self.assertEqual(gwmod.max_call_seconds(60.0, 0.0), gwmod.max_call_seconds(60.0))
+        self.assertEqual(gwmod.max_call_seconds(60.0, 600.0), 6 * 60.0 + 5 * 60.0 + 600.0 + 20 * 60.0)
+        self.assertEqual(gwmod.max_call_seconds(60.0, 0.0, 2.0), 6 * 60.0 + 5 * 60.0 + 6 * 2.0)
+        self.assertEqual(gwmod.max_call_seconds(60.0, 45.0, 2.0), 6 * 60.0 + 5 * 60.0 + 45.0 + 2 * 60.0 + 8 * 2.0)
+
+
 if __name__ == "__main__":
     unittest.main()

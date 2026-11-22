@@ -973,7 +973,7 @@ def execute(settings, *, run_dir, sign_key, confirmation, probes=None, base_url=
             raise RuntimeError(f"{settings.procedure}: the run is refused before the lock: the recorded top 3 of "
                                f"{len(refused)} texts is not SRD-1's top 3 on the written store (first: {refused[0]})")
         targets, configs, prompts = {}, {}, {}
-        timeout = gw.max_call_seconds(egress.timeout) + spike.LOCAL_MARGIN_S
+        timeout = gw.call_seconds(settings, egress.timeout) + spike.LOCAL_MARGIN_S
         for key, b in builds.builds.items():
             b.server.start()
             builds.started.add(key)

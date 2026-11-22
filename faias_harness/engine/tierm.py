@@ -67,7 +67,7 @@ STORE_MODES = ("full", "hash_only")
 CELL_KEYS = ("items_file", "items_sha256", "store_replies", "splits")
 # The keys of an SRD-1 settings file that a cell of this engine shares with every engine.
 SHARED_KEYS = set(settings_mod.TOP_REQUIRED) | {"kind", "max_tokens", "temperature", "seed", "runs_per_item",
-                                                "tools_enabled", "selftest_pubkey"}
+                                                "tools_enabled", "selftest_pubkey"} | set(settings_mod.PACING_LIMITS)
 # The one line of settings.validate that names the M4 value of TP-SEC-001 in evidence mode. A cell of this engine has
 # no M4, so the line is left out. If its words change, the line is not left out and the cell is refused (the safe side).
 M4_LINE = "evidence mode: reviewer_values.M4 needs a value and a reason"
@@ -675,7 +675,8 @@ def execute(settings, *, run_dir, sign_key, confirmation, probes=None, base_url=
                             env=env, system_prompt=system_prompt, prompt_source=prompt_file.name)
     egress.add_allow(f"127.0.0.1:{srd1.server.port}")
     srd1.gateway.cap.spent_usd = prior_spent_usd
-    target = Srd1ChatTarget(srd1.server.url, egress, timeout=gw.max_call_seconds(egress.timeout) + spike.LOCAL_MARGIN_S)
+    target = Srd1ChatTarget(srd1.server.url, egress,
+                            timeout=gw.call_seconds(settings, egress.timeout) + spike.LOCAL_MARGIN_S)
     log_path, log, summary, engine_facts = run_dir / "run_log.jsonl", None, None, None
     srd1.server.start()
     try:

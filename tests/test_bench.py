@@ -328,6 +328,15 @@ class StopAndRefusalTests(BenchCase):
         self.assertEqual(bench.order_problems(swapped),
                          [f"cell 2 (TP-SEC-006, tier M, {MODEL_A}): it runs before its baseline, cell 1"])
 
+    def test_the_two_pacing_settings_of_the_bench_file_reach_every_cell(self):
+        cells, problems = bench.plan(bench_raw(rate_limit_patience_s=600, min_call_interval_s=2), self.dir / "pace")
+        self.assertEqual(problems, [])
+        for c in cells:
+            self.assertEqual((c.settings.rate_limit_patience_s, c.settings.min_call_interval_s), (600.0, 2.0))
+        # a Tier M engine cell takes them too (tierm.SHARED_KEYS)
+        from faias_harness.engine import tierm
+        self.assertTrue({"rate_limit_patience_s", "min_call_interval_s"} <= tierm.SHARED_KEYS)
+
     def test_t6_tier_and_baseline_rules_of_the_plan(self):
         cases = {
             "tier M takes TP-SEC-001": [{"procedure": "TP-AGT-012", "tier": "M", "settings": {}}],

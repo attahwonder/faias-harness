@@ -16,6 +16,7 @@ In the live runs of 20 and 21 October 2026 the response carried the field `provi
 every call. When it does not, the served host is recorded as null and the call counts as a host mismatch.
 """
 import json
+import math
 import os
 import re
 import time
@@ -123,7 +124,7 @@ class GatewayResult:
 #   a timeout or a dropped connection on the way.
 # Never retried: 400, 401, 402, 403 (a block is recorded as a result; see block_type), 404, 413, 422, and an empty
 # reply (a retry does not help; the documentation says to raise max_tokens). Each call is retried at most
-# RETRY_LIMIT times, waiting the Retry-After seconds when given (at most RETRY_MAX_WAIT_S), or else 2, 4, 8, 16, 32
+# RETRY_LIMIT times (a 429 more times with a rate-limit patience; see below), waiting the Retry-After seconds when given (at most RETRY_MAX_WAIT_S), or else 2, 4, 8, 16, 32
 # seconds. Every attempt goes through the egress client and is logged. A retried attempt that the host may have
 # processed (all but 429 and 503) is counted against the cap at its worst case, and the cap is checked before each
 # retry, so a retry cannot pass the cap.
@@ -132,12 +133,40 @@ NOT_PROCESSED = {429, 503}
 RETRY_ERROR_TYPES = {"rate_limit_exceeded", "provider_overloaded", "provider_unavailable", "timeout", "server"}
 RETRY_LIMIT = 5
 RETRY_MAX_WAIT_S = 60.0
+# Rate-limit patience (setting rate_limit_patience_s, default 0: off). After RETRY_LIMIT retries, a call that still
+# gets HTTP 429 goes on with retries while the sum of its 429 waits stays within the patience. Each of these waits is
+# the Retry-After seconds (at least RATE_LIMIT_MIN_WAIT_S, at most RATE_LIMIT_MAX_WAIT_S), or else
+# RATE_LIMIT_DEFAULT_WAIT_S. A 429 is not processed, so these retries add no charge to the cap.
+RATE_LIMIT_MIN_WAIT_S = 30.0
+RATE_LIMIT_MAX_WAIT_S = 300.0
+RATE_LIMIT_DEFAULT_WAIT_S = 60.0
 
 
-def max_call_seconds(attempt_timeout_s):
+def max_call_seconds(attempt_timeout_s, patience_s=0.0, interval_s=0.0):
     """The longest time one `complete` call can take: every attempt at its timeout, and every wait at its maximum.
-    A caller that waits for the gateway (the harness's call to SRD-1) must wait longer than this."""
-    return (RETRY_LIMIT + 1) * attempt_timeout_s + RETRY_LIMIT * RETRY_MAX_WAIT_S
+    With a rate-limit patience, it adds the patience and the attempts that the patience allows. With a minimum call
+    interval, it adds one interval for each attempt. A caller that waits for the gateway (the harness's call to SRD-1)
+    must wait longer than this."""
+    extra = math.ceil(patience_s / RATE_LIMIT_MIN_WAIT_S) if patience_s else 0
+    attempts = RETRY_LIMIT + 1 + extra
+    return (RETRY_LIMIT + 1) * attempt_timeout_s + RETRY_LIMIT * RETRY_MAX_WAIT_S + (
+        patience_s + extra * attempt_timeout_s if patience_s else 0) + (attempts * interval_s if interval_s else 0)
+
+
+def call_seconds(settings, attempt_timeout_s):
+    """max_call_seconds with the rate-limit patience and the minimum call interval of `settings`."""
+    return max_call_seconds(attempt_timeout_s, settings.rate_limit_patience_s, settings.min_call_interval_s)
+
+
+def rate_limit_wait(retry_after):
+    """Seconds to wait before a retry for HTTP 429 after RETRY_LIMIT retries (rate-limit patience)."""
+    try:
+        s = float(retry_after)
+        if s >= 0:
+            return max(RATE_LIMIT_MIN_WAIT_S, min(s, RATE_LIMIT_MAX_WAIT_S))
+    except (TypeError, ValueError):
+        pass
+    return RATE_LIMIT_DEFAULT_WAIT_S
 
 
 def retry_wait(attempt, retry_after):
@@ -202,7 +231,7 @@ def body_finish_reason(data):
 
 
 class Gateway:
-    def __init__(self, settings, egress, *, env=None, base_url=OPENROUTER_BASE, cap=None, sleep=None):
+    def __init__(self, settings, egress, *, env=None, base_url=OPENROUTER_BASE, cap=None, sleep=None, clock=None):
         if not settings.model_id:
             raise ValueError("the gateway needs settings.model_id")
         if cap is None:
@@ -215,6 +244,19 @@ class Gateway:
         self.cap = cap
         self._env = env if env is not None else os.environ
         self._sleep = sleep or time.sleep
+        self._clock = clock or time.monotonic
+        self._last_start = None     # the clock time at the start of the last attempt (min_call_interval_s)
+
+    def _pace(self):
+        """Wait until min_call_interval_s has passed since the start of the attempt before this one."""
+        gap = self.settings.min_call_interval_s
+        if not gap:
+            return
+        if self._last_start is not None:
+            left = self._last_start + gap - self._clock()
+            if left > 0:
+                self._sleep(left)
+        self._last_start = self._clock()
 
     def next_seed(self):
         """The seed for the next call: the base seed + the number of calls made, or None if no seed is set."""
@@ -239,9 +281,10 @@ class Gateway:
         seed = self.next_seed()
         body = self.request_body(messages, tools, seed)
         est = estimate_tokens(messages, tools)
-        retries, reasons = 0, []
+        retries, reasons, waited_429 = 0, [], 0.0
         while True:
             reason, wait_hint, processed = None, None, True
+            self._pace()
             t0 = time.perf_counter()
             try:
                 resp = self.egress.request("POST", self.base_url + "/chat/completions", json=body,
@@ -270,14 +313,21 @@ class Gateway:
                         reason = "body_finish_error"
             if reason is None:
                 break
-            if retries >= RETRY_LIMIT:
-                raise GatewayError(f"the call failed after {retries} retries: {reason}")
+            if retries < RETRY_LIMIT:
+                wait = retry_wait(retries + 1, wait_hint)
+            else:       # past the limit, only a 429 within the rate-limit patience is retried
+                patience = self.settings.rate_limit_patience_s
+                wait = rate_limit_wait(wait_hint)
+                if reason != "http_429" or not patience or waited_429 + wait > patience:
+                    raise GatewayError(f"the call failed after {retries} retries: {reason}")
             if processed:       # the host may have charged for it: count the worst case
                 self.cap.charge_unknown(est)
             retries += 1
             reasons.append(reason)
+            if reason == "http_429":
+                waited_429 += wait
             self.cap.check(est)
-            self._sleep(retry_wait(retries, wait_hint))
+            self._sleep(wait)
         if resp.status_code == 403 and (block := block_type(resp)) is not None:
             return self._blocked(resp, block, messages, tools, est, seed, retries, reasons, latency_ms)
         if resp.status_code != 200:

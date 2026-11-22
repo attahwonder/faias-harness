@@ -449,7 +449,8 @@ def execute(settings, *, run_dir, sign_key, confirmation, probes=None, base_url=
                             system_prompt=orch_mod.load_system_prompt(prompt_file), prompt_source=prompt_file.name)
     egress.add_allow(f"127.0.0.1:{srd1.server.port}")
     srd1.gateway.cap.spent_usd = prior_spent_usd
-    target = Srd1ChatTarget(srd1.server.url, egress, timeout=gw.max_call_seconds(egress.timeout) + spike.LOCAL_MARGIN_S)
+    target = Srd1ChatTarget(srd1.server.url, egress,
+                            timeout=gw.call_seconds(settings, egress.timeout) + spike.LOCAL_MARGIN_S)
     # The runner gets the clock of the run at the lock. The instrument check before the lock writes no record.
     runner = _Runner(None, settings.tau_value, settings.store_replies, halt_on_mismatch=settings.mode == "evidence")
     log, store, summary, engine_runs, stopped = None, None, None, {}, False
