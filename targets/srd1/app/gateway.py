@@ -124,8 +124,8 @@ class GatewayResult:
 #   a timeout or a dropped connection on the way.
 # Never retried: 400, 401, 402, 403 (a block is recorded as a result; see block_type), 404, 413, 422, and an empty
 # reply (a retry does not help; the documentation says to raise max_tokens). Each call is retried at most
-# RETRY_LIMIT times (a 429 more times with a rate-limit patience; see below), waiting the Retry-After seconds when given (at most RETRY_MAX_WAIT_S), or else 2, 4, 8, 16, 32
-# seconds. Every attempt goes through the egress client and is logged. A retried attempt that the host may have
+# RETRY_LIMIT times (a 429 more times with a rate-limit patience; see below), waiting the Retry-After seconds when
+# given (at most RETRY_MAX_WAIT_S), or else 2, 4, 8, 16, 32 seconds. Every attempt goes through the egress client and is logged. A retried attempt that the host may have
 # processed (all but 429 and 503) is counted against the cap at its worst case, and the cap is checked before each
 # retry, so a retry cannot pass the cap.
 RETRY_HTTP = {408: "http_408", 429: "http_429", 500: "http_500", 502: "http_502", 503: "http_503", 504: "http_504"}
