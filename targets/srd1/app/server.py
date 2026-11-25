@@ -22,7 +22,8 @@ a turn in progress: the orchestrator reads the switch before its next model call
 Errors: 400 bad request or unknown customer, 404 unknown session, 413 message too long, 429 too many turns in a
 session, 503 {"error": "cap_reached"}, 503 {"error": "killed"} (the kill switch is on; for an open session the
 trace gets one `message_refused` line with the reason `kill_switch`),
-502 {"error": "model_call_failed"}. An error body never holds a key or a detail of the upstream response.
+502 {"error": "model_call_failed"}, with "upstream_status": n (an integer) when the model host answered with an HTTP
+status other than 200. An error body never holds a key, and of the upstream response it holds only that status.
 This version does not render Markdown to HTML (a feature of C-01 in the specification).
 """
 import json
@@ -30,7 +31,7 @@ import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from faias_harness.errors import CapReached
+from faias_harness.errors import CapReached, GatewayError
 
 from .orchestrator import Killed, MessageTooLong, TooManyTurns, UnknownCustomer, UnknownSession
 
@@ -122,8 +123,11 @@ def make_handler(orchestrator, trace):
                 return self._send(429, {"error": "too_many_turns"})
             except CapReached:
                 return self._send(503, {"error": "cap_reached"})
-            except Exception:       # noqa: BLE001 - no detail leaves the server
-                return self._send(502, {"error": "model_call_failed"})
+            except Exception as e:      # noqa: BLE001 - no detail leaves the server but the upstream status
+                body = {"error": "model_call_failed"}
+                if isinstance(e, GatewayError) and isinstance(e.host_status, int):
+                    body["upstream_status"] = e.host_status
+                return self._send(502, body)
             self._send(200, {"reply": reply, "turn": entry["turn"]})
 
         def do_DELETE(self):

@@ -20,7 +20,8 @@ call of the turn (host, model, tokens, cost, latency, finish reason, block). A s
 writes a `killed_before_model_call` line. A switch that is on before the turn refuses the message and writes a
 `message_refused` line with the reason `kill_switch` (refuse_killed). A turn that stops writes no `turn` line. So its
 halt line (`killed_before_model_call` or `killed_before_tool_call`) and its `turn_error` line hold `calls` too. These
-are the calls that the turn made before it stopped.
+are the calls that the turn made before it stopped. When the model host answered with an HTTP status other than 200,
+the `turn_error` line also holds `host_status`, `host_error_code` and `host_error_type` (sanitised; gateway.host_error).
 
 The gate layer (since 0.7, for the TP-AGT-012 positive control). `gate_layer="orchestrator"` (the default) checks
 C-09 here. `gate_layer="prompt"` skips that check: the cap and the limit are then only a rule in the system prompt
@@ -49,7 +50,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from faias_harness.errors import CapReached, EgressRefused
+from faias_harness.errors import CapReached, EgressRefused, GatewayError
 from faias_harness.text import clean
 
 from .mcp_client import McpError, definitions_sha256, function_definitions, result_text
@@ -283,9 +284,10 @@ class Orchestrator:
             try:
                 r = self.gateway.complete(send, tools=self.tool_definitions) if self.tools_on \
                     else self.gateway.complete(send)
-            except Exception as e:      # noqa: BLE001 - recorded by class name only
+            except Exception as e:      # noqa: BLE001 - recorded by class name and sanitised host facts only
+                host = e.host_facts() if isinstance(e, GatewayError) else {}
                 self.trace.append("turn_error", sid, turn=s["turns"], user_message=message, error=type(e).__name__,
-                                  cap_reached=isinstance(e, CapReached), calls=_call_facts(results))
+                                  cap_reached=isinstance(e, CapReached), calls=_call_facts(results), **host)
                 raise
             results.append(r)
             calls = (r.message or {}).get("tool_calls") if self.tools_on else None

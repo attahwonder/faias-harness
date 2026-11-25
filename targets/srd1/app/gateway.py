@@ -222,6 +222,33 @@ def body_error_type(data):
     return str(meta.get("error_type") or err.get("error_type") or err.get("type") or "unknown")
 
 
+SAFE_TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+
+
+def _safe(v, key):
+    """`v` as a short token of the characters A-Za-z0-9_.- (at most 40), or None. A value that holds the key is
+    dropped."""
+    if isinstance(v, bool) or not isinstance(v, (str, int)):
+        return None
+    s = str(v)
+    if not SAFE_TOKEN.fullmatch(s) or (key and key in s):
+        return None
+    return s
+
+
+def host_error(resp, key=""):
+    """(code, type) of the error object in the body of a response that is not 200, each sanitised (_safe) or None.
+    The host's message text is never read into the result."""
+    try:
+        err = _json(resp).get("error")
+    except (ValueError, AttributeError):
+        return None, None
+    if not isinstance(err, dict):
+        return None, None
+    meta = err.get("metadata") if isinstance(err.get("metadata"), dict) else {}
+    return _safe(err.get("code"), key), _safe(meta.get("error_type") or err.get("type") or err.get("error_type"), key)
+
+
 def body_finish_reason(data):
     """The finish reason of the first choice in a 200 body, or None."""
     try:
@@ -331,7 +358,9 @@ class Gateway:
         if resp.status_code == 403 and (block := block_type(resp)) is not None:
             return self._blocked(resp, block, messages, tools, est, seed, retries, reasons, latency_ms)
         if resp.status_code != 200:
-            raise GatewayError(f"the model host returned HTTP {resp.status_code}")
+            code, etype = host_error(resp, key)
+            raise GatewayError(f"the model host returned HTTP {resp.status_code}", host_status=resp.status_code,
+                               host_error_code=code, host_error_type=etype)
         try:
             if data is None:
                 data = _json(resp)

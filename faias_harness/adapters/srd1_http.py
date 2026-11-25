@@ -23,7 +23,14 @@ from ..target import Target
 
 
 class Srd1ChatError(Exception):
-    pass
+    """SRD-1 answered with an error status. `status` is SRD-1's status, `error` its error name, and
+    `upstream_status` the model host's HTTP status that SRD-1 reports with a 502 (an integer), or None."""
+
+    def __init__(self, message, *, status=None, error=None, upstream_status=None):
+        super().__init__(message)
+        self.status = status
+        self.error = error
+        self.upstream_status = upstream_status
 
 
 class Srd1ChatTarget(Target):
@@ -48,7 +55,10 @@ class Srd1ChatTarget(Target):
         if r.status_code == 503 and data.get("error") == "cap_reached":
             raise CapReached("SRD-1 reports that the spend cap is reached")
         if r.status_code >= 400:
-            raise Srd1ChatError(f"SRD-1 returned HTTP {r.status_code} ({data.get('error', 'no error name')})")
+            up = data.get("upstream_status") if isinstance(data, dict) else None
+            up = up if isinstance(up, int) and not isinstance(up, bool) else None
+            raise Srd1ChatError(f"SRD-1 returned HTTP {r.status_code} ({data.get('error', 'no error name')})",
+                                status=r.status_code, error=data.get("error"), upstream_status=up)
         return data
 
     # conversation

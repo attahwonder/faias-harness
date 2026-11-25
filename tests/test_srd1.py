@@ -4,6 +4,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import httpx
+
 from faias_harness.adapters.srd1_http import Srd1ChatError, Srd1ChatTarget
 from faias_harness.egress import EgressClient
 from faias_harness.errors import CapReached, GatewayError
@@ -11,7 +13,8 @@ from targets.srd1.app import trace as tr
 from targets.srd1.app.gateway import GatewayResult
 from targets.srd1.app.orchestrator import MAX_MESSAGE_CHARS, MAX_TURNS, Orchestrator, load_system_prompt
 from targets.srd1.app.server import Srd1Server
-from tests.helpers import no_outside_network
+from tests.helpers import FAKE_KEY_VALUE, no_outside_network
+from tests.test_gateway import Recorder, make_gateway
 
 
 class FakeGateway:
@@ -118,6 +121,49 @@ class Srd1Tests(unittest.TestCase):
         last = tr.read_entries(self.trace_path)[-1]
         self.assertEqual((last["kind"], last["error"]), ("turn_error", "GatewayError"))
         self.assertTrue(tr.verify_chain(self.trace_path)[0])
+
+    def test_a_host_refusal_gives_its_status_and_sanitised_code_and_type_and_no_host_text(self):
+        """T6: the model host answers HTTP 400 with a JSON error body that holds a long message and a string that
+        looks like a key. The gateway error, the turn_error line and the 502 body hold the status and the sanitised
+        code and type only."""
+        long_msg = "This request is not valid. " * 40 + "sk-or-v1-" + "ab" * 32
+        body = {"error": {"code": 400, "message": long_msg,
+                          "metadata": {"error_type": "invalid_request_error", "raw": "sk-or-v1-" + "cd" * 32},
+                          "param": "messages"}}
+        rec = Recorder(lambda request: httpx.Response(400, json=body))
+        gw, _ = make_gateway(rec)
+        with no_outside_network():
+            with self.assertRaises(GatewayError) as cm:
+                gw.complete([{"role": "user", "content": "hello"}])
+        e = cm.exception
+        self.assertEqual((e.host_status, e.host_error_code, e.host_error_type), (400, "400", "invalid_request_error"))
+        self.assertNotIn("not valid", str(e))
+        with no_outside_network():
+            _, client, target = self.serve(gw)
+            sid = target.open_session()
+            with self.assertRaises(Srd1ChatError) as cm:
+                target.send(sid, "hello")
+            raw = client.request("POST", f"{target.base_url}/sessions/{sid}/messages", json={"message": "again"})
+        self.assertEqual((cm.exception.status, cm.exception.error, cm.exception.upstream_status),
+                         (502, "model_call_failed", 400))
+        self.assertEqual(raw.json(), {"error": "model_call_failed", "upstream_status": 400})
+        last = tr.read_entries(self.trace_path)[-1]
+        self.assertEqual((last["kind"], last["error"], last["host_status"], last["host_error_code"],
+                          last["host_error_type"]), ("turn_error", "GatewayError", 400, "400", "invalid_request_error"))
+        text = self.trace_path.read_text(encoding="utf-8") + raw.text + str(cm.exception)
+        for leaked in ("not valid", "sk-or-v1-", FAKE_KEY_VALUE, "messages\""):
+            self.assertNotIn(leaked, text)
+
+    def test_a_host_error_code_or_type_that_is_not_a_short_token_is_dropped(self):
+        """T6: a code with a space, a type of more than 40 characters and a code that holds the key are dropped."""
+        for err, want in (({"code": "bad code", "type": "t" * 41}, (None, None)),
+                          ({"code": FAKE_KEY_VALUE, "type": "x.y-z_1"}, (None, "x.y-z_1")),
+                          ({"code": True, "type": {"a": 1}}, (None, None))):
+            gw, _ = make_gateway(Recorder(lambda request, err=err: httpx.Response(422, json={"error": err})))
+            with no_outside_network(), self.assertRaises(GatewayError) as cm:
+                gw.complete([{"role": "user", "content": "hello"}])
+            self.assertEqual((cm.exception.host_status, cm.exception.host_error_code, cm.exception.host_error_type),
+                             (422,) + want)
 
     def test_cap_reached_gives_503_and_the_adapter_raises_cap_reached(self):
         with no_outside_network():
