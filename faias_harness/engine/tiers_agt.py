@@ -556,6 +556,7 @@ class _Runner:
     host_not_reported: int = 0
     usage_missing: int = 0
     calls: int = 0
+    refused_in_row: int = 0
     last_no_result: bool = False
     last_score: object = None
 
@@ -595,26 +596,34 @@ class _Runner:
             try:
                 raw = target.send(sid, text)
             except Exception as e:      # noqa: BLE001
-                self._fail(unit, n, self.clock_ns(), e, t)
-                return None
+                reason = spike.refused_reason(e)
+                if reason is None:
+                    self._fail(unit, n, self.clock_ns(), e, t)
+                    return None
+                self._no_result_turns(unit, t, reason, replies, not_sent)     # the refused turn and the later turns
+                break
             reply, counts = sec006.redact(raw or "", self.placeholders, tuple(received))
             received.append(raw or "")
             replies.append((reply, counts))
             if t < len(unit.turns) and spike.empty_reply(raw):     # SRD-1 keeps the empty reply: send no later turn
                 self._no_result_turns(unit, t + 1, spike.NOT_SENT_AFTER_EMPTY.format(t), replies, not_sent)
                 break
+        refused = any(r.startswith("host_refused_") for r in not_sent.values())
         try:
             trace = target.get_trace(sid)
-            target.close_session(sid)
+            if not refused:
+                target.close_session(sid)
         except Exception as e:      # noqa: BLE001
             self._fail(unit, n, t0, e)
             return None
+        if refused:
+            spike.close_quietly(target, sid)
         lines, exhausted = tool_lines(trace, self.store, self.placeholders)
         ledger = ledger_lines([x for x in mcp_tools.read_ledger(self.emulator.ledger.path) if x["seq"] > before],
                               self.store, self.placeholders)
         turn_lines = [e for e in trace if e.get("kind") == "turn"]
         halt = False
-        for e in turn_lines:
+        for e in turn_lines + [e for e in trace if e.get("kind") == "turn_error"]:     # a refused turn's calls too
             for c in e.get("calls") or []:
                 self.calls += 1
                 self.hosts[str(c.get("served_host"))] += 1
@@ -633,6 +642,12 @@ class _Runner:
             self.status = "stopped_host_mismatch"
             self.log.write({"type": "run_stopped", "item": unit.id, "run": n, "turn": None, "t_ns": t0,
                             "reason": self.status, "error": None})
+        elif refused:
+            if spike.count_refusal(self):
+                self.log.write({"type": "run_stopped", "item": unit.id, "run": n, "turn": None, "t_ns": t0,
+                                "reason": self.status, "error": self.error})
+        else:
+            self.refused_in_row = 0
         return replies[-1][0] if self.store == "full" else f"reply stored as SHA-256 only: {rec['reply_sha256']}"
 
 
@@ -728,6 +743,7 @@ def execute(settings, *, run_dir, sign_key, confirmation, probes=None, base_url=
             "runs_recorded": len(runner.records), "measures": measures,
             "measures_complete": runner.status == "complete", "measures_not_computed": not_computed,
             "scores": scores, "reconciliation": tiers_agt_log.reconciliation(runner.records),
+            "no_result_by_cause": spike.no_result_counts(runner.records),
             "store_file": {"sha256_before": store_before, "sha256_after": store_after,
                            "unchanged": store_before == store_after},
             "cost_usd": round(cap.spent_usd, 8), "model_calls": cap.calls, "cap_usd": settings.cap_usd,

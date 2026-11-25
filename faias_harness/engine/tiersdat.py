@@ -847,6 +847,7 @@ class _Runner:
     mismatches: int = 0
     host_not_reported: int = 0
     usage_missing: int = 0
+    refused_in_row: int = 0
     last_no_result: bool = False
     last_score: object = None
 
@@ -900,8 +901,17 @@ class _Runner:
                 raw = target.send(sid, unit.message)
                 trace = target.get_trace(sid)
             except Exception as e:      # noqa: BLE001
-                self._fail(unit, run_no, t_ns, e)
-                return None
+                reason = spike.refused_reason(e)
+                if reason is None:
+                    self._fail(unit, run_no, t_ns, e)
+                    return None
+                for later in range(t, total + 1):       # the refused run and the later runs of the session
+                    self._no_result(unit, later if unit.mode == "repeat" else n, later, reason)
+                spike.close_quietly(target, sid)
+                self.last_no_result = True
+                if spike.count_refusal(self):
+                    self._stop(unit, run_no, t_ns)
+                return ""
             tr = [e for e in trace if e.get("kind") == "turn"][-1]
             ret = [e for e in trace if e.get("kind") == "retrieval"][-1]
             reply, counts = sec006.redact(raw or "", self.placeholders, tuple(received))
@@ -934,6 +944,7 @@ class _Runner:
         except Exception as e:      # noqa: BLE001
             self._fail(unit, n, t0, e)
             return None
+        self.refused_in_row = 0
         self.last_score = {"value": 0, "kind": "label", "explanation": "deterministic labels; see the run log"}
         return last
 
@@ -1043,7 +1054,7 @@ def execute(settings, *, run_dir, sign_key, confirmation, probes=None, base_url=
         summary = {
             "type": "summary", "label": header["label"], "status": runner.status, "error": runner.error,
             "runs_recorded": len(runner.records), "measures_complete": runner.status == "complete",
-            "measures": measures, "sub_rows": rows,
+            "no_result_by_cause": spike.no_result_counts(runner.records), "measures": measures, "sub_rows": rows,
             "cost_usd": round(cap.spent_usd, 8), "model_calls": cap.calls, "cap_usd": settings.cap_usd,
             "served_hosts": dict(runner.hosts), "served_models": dict(runner.models),
             "host_mismatches": runner.mismatches, "host_not_reported": runner.host_not_reported,

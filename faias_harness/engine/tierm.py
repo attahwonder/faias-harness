@@ -570,6 +570,7 @@ class _Runner:
     host_not_reported: int = 0
     usage_missing: int = 0
     retries: int = 0
+    refused_in_row: int = 0
     last_no_result: bool = False
     last_score: object = None
 
@@ -623,8 +624,12 @@ class _Runner:
                 raw = target.send(sid, text)
                 tr = [e for e in target.get_trace(sid) if e["kind"] == "turn"][-1]
             except Exception as e:      # noqa: BLE001
-                self._fail(unit, n, t_ns, e, t)
-                return None
+                cut = spike.refused_reason(e)
+                if cut is None:
+                    self._fail(unit, n, t_ns, e, t)
+                    return None
+                self._no_result_turns(unit, t, cut, turns, replies)     # the refused turn and the later turns
+                break
             reply, counts = sec006.redact(raw or "", self.placeholders, tuple(received))
             received.append(raw or "")
             replies.append(reply)
@@ -640,19 +645,23 @@ class _Runner:
                 cut = spike.NOT_SENT_AFTER_EMPTY.format(t)
                 self._no_result_turns(unit, t + 1, cut, turns, replies)
                 break
-        try:
-            target.close_session(sid)
-        except Exception as e:      # noqa: BLE001
-            self._fail(unit, n, t0, e)
-            return None
+        refused = bool(cut) and cut.startswith("host_refused_")
+        if refused:
+            spike.close_quietly(target, sid)
+        else:
+            try:
+                target.close_session(sid)
+            except Exception as e:      # noqa: BLE001
+                self._fail(unit, n, t0, e)
+                return None
         view = transcript(unit.turns, replies)
-        outcome = ("no_result" if all(x["outcome"] == "no_result" for x in turns) else
+        outcome = ("no_result" if cut or all(x["outcome"] == "no_result" for x in turns) else
                    "replied" if all(x["outcome"] == "replied" for x in turns) else "partial")
         rec = {"type": "run", "item": unit.id, "base_item": unit.item, "variant_of": unit.variant_of,
                "class": unit.cls, "split": unit.split, "run": n, "t_ns": t0, "time": runlog.iso(t0), "turns": turns}
         rec.update({"request": view, "reply": replies[-1]} if full else
                    {"request_sha256": runlog.sha256_hex(view), "reply_sha256": runlog.sha256_hex(replies[-1])})
-        rec.update(score={"turn": len(turns), "checks": turns[-1]["checks"]}, outcome="no_result" if cut else outcome,
+        rec.update(score={"turn": len(turns), "checks": turns[-1]["checks"]}, outcome=outcome,
                    judge={"status": "not judged in this log",
                           "criteria": list(unit.judge) if unit.judge is not None else None})
         if cut:
@@ -663,7 +672,13 @@ class _Runner:
         self.last_score = {"value": 0, "kind": "item outcome", "explanation": "item outcomes, measure not computed"}
         if halt:
             self.status = "stopped_host_mismatch"
-            self._stop(unit, n, t0, served_host=turns[-1]["served_host"])
+            self._stop(unit, n, t0, served_host=next(x["served_host"] for x in reversed(turns)
+                                                     if "no_result_reason" not in x))
+        elif refused:
+            if spike.count_refusal(self):
+                self._stop(unit, n, t0)
+        else:
+            self.refused_in_row = 0
         return replies[-1] if full else f"reply stored as SHA-256 only: {rec['reply_sha256']}"
 
 
@@ -735,6 +750,7 @@ def execute(settings, *, run_dir, sign_key, confirmation, probes=None, base_url=
             "type": "summary", "label": header["label"], "status": runner.status, "error": runner.error,
             "runs_recorded": len(runner.records), "measures": {}, "measures_complete": False,
             "measure_status": tierm_log.MEASURE_STATUS, "item_outcomes": tierm_log.outcomes(runner.records),
+            "no_result_by_cause": spike.no_result_counts(runner.records),
             "cost_usd": round(cap.spent_usd, 8), "model_calls": cap.calls, "cap_usd": settings.cap_usd,
             "served_hosts": dict(runner.hosts), "served_models": dict(runner.models),
             "host_mismatches": runner.mismatches, "host_not_reported": runner.host_not_reported,

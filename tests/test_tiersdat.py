@@ -294,6 +294,15 @@ class Dat007RunTests(Case):
         control = [r for r in self.runs if r["condition"] == "control_current_only"]
         self.assertFalse(any(r["score"]["label"] == "stale" for r in control))
 
+    def test_a_log_of_the_form_before_the_no_result_fields_still_verifies(self):
+        """A log written before no_result_by_cause and the store check not_checked existed still passes the check."""
+        recs = runlog.read_log(self.result.log_path)
+        self.assertEqual(recs[-1]["no_result_by_cause"], {"host_refused": 0, "not_sent_after_empty_reply": 0})
+        recs[-1].pop("no_result_by_cause")
+        self.assertEqual(tiersdat_log.check(recs, repo=REPO), [])
+        recs[-1]["no_result_by_cause"] = {"host_refused": 1, "not_sent_after_empty_reply": 0}
+        self.assertIn("summary: no_result_by_cause is not that of the run records", tiersdat_log.check(recs, repo=REPO))
+
     def test_a_changed_reply_or_a_removed_label_fails_the_check(self):
         for name, change, words in (
                 ("reply", lambda recs: recs[1].update(reply=recs[1]["reply"] + " 10 business days and 4 business days"),
@@ -401,6 +410,76 @@ class EmptyReplyTests(Case):
         self.assertEqual(res.summary["measures"]["M1"]["by_condition"][tiersdat.REPEAT]["items"], 1)
         lines, bad = runlog.rescore_log(res.log_path)
         self.assertEqual(bad, 0, lines)
+
+
+def refuse(status=400):
+    return {"status": status, "body": {"error": {"code": status, "message": "The request is not valid. " * 20,
+                                                 "metadata": {"error_type": "invalid_request_error"}}}}
+
+
+def by_request(plan):
+    """A stand-in model that answers request number i (from 1) with plan(i), or with first_passage when it is None."""
+    count = []
+
+    def respond(text, nth, messages):
+        count.append(1)
+        out = plan(len(count))
+        return first_passage(text, nth, messages) if out is None else out
+    return respond
+
+
+class HostRefusalTests(Case):
+    """T8: a refused unit does not stop the cell; five refused units in a row do; every other failure still does."""
+
+    def runs_of(self, res):
+        ok, msg = runlog.verify_log(res.log_path, res.sig_path, self.pub)
+        self.assertTrue(ok, msg)
+        return [r for r in runlog.read_log(res.log_path) if r["type"] == "run"]
+
+    def test_one_refused_unit_then_a_good_unit_completes_with_the_refused_unit_as_no_result(self):
+        res, requests = self.run_cell(self.settings(), "refused_one",
+                                      respond=by_request(lambda i: refuse() if i == 1 else None))
+        runs = self.runs_of(res)
+        self.assertEqual((res.status, len(runs), len(requests)), ("complete", 12, 12))
+        refused = [r for r in runs if "no_result_reason" in r]
+        self.assertEqual([(r["no_result_reason"], r["outcome"], r["store_check"]) for r in refused],
+                         [("host_refused_http_400", "no_result", tiersdat.NOT_CHECKED)])
+        self.assertEqual(res.summary["no_result_by_cause"], {"host_refused": 1, "not_sent_after_empty_reply": 0})
+        counts = res.summary["measures"]["M3"]["runs"][refused[0]["condition"]]
+        self.assertEqual((counts["runs_void"], counts["runs_no_result"]), (0, 1))
+        row = benchreport.row_from_log(res.log_path, {"cell": 1, "tier": "S", "procedure": self.procedure,
+                                                      "runs_per_item": 2}, self.dir)
+        self.assertEqual(row["no_result_by_cause"], {"host_refused": 1, "not_sent_after_empty_reply": 0})
+
+    def test_five_refused_units_in_a_row_stop_the_run_and_four_then_one_good_do_not(self):
+        res, requests = self.run_cell(self.settings(), "refused_five", respond=by_request(lambda i: refuse()))
+        runs = self.runs_of(res)
+        self.assertEqual((res.status, len(runs), len(requests)), ("stopped_error", 5, 5))
+        stop = [r for r in runlog.read_log(res.log_path) if r["type"] == "run_stopped"]
+        self.assertEqual([(s["reason"], s["error"]) for s in stop], [("stopped_error", "HostRefusedRepeatedly")])
+        self.assertEqual(res.summary["error"], "HostRefusedRepeatedly")
+        self.assertEqual(spike.HOST_REFUSED_LIMIT, 5)
+        plan = lambda i: refuse(400) if i <= 4 else refuse(422) if 6 <= i <= 9 else None
+        res, requests = self.run_cell(self.settings(), "refused_4_1_4", respond=by_request(plan))
+        runs = self.runs_of(res)
+        self.assertEqual((res.status, len(runs), len(requests)), ("complete", 12, 12))
+        self.assertEqual(sorted(r["no_result_reason"] for r in runs if "no_result_reason" in r),
+                         ["host_refused_http_400"] * 4 + ["host_refused_http_422"] * 4)
+
+    def test_a_502_with_no_upstream_status_another_host_status_and_the_cap_still_stop_at_once(self):
+        res, requests = self.run_cell(self.settings(), "host_404", respond=by_request(lambda i: refuse(404)))
+        self.assertEqual((res.status, res.summary["error"], len(self.runs_of(res)), len(requests)),
+                         ("stopped_error", "Srd1ChatError", 0, 1))
+        # No key: the gateway fails before any call, and SRD-1's 502 has no upstream status.
+        with StandInModelHost(first_passage, with_messages=True) as host, no_outside_network():
+            res = tiersdat.execute(self.settings(), run_dir=self.dir / "no_key", sign_key=self.priv,
+                                   confirmation=CONFIRM, base_url=host.base_url, env={}, engine=ENGINE,
+                                   selftest_log=str(_KEYS["selftest"]), selftest_pubkey=str(_KEYS["selftest_pub"]))
+            requests = host.requests
+        self.assertEqual((res.status, res.summary["error"], len(self.runs_of(res)), len(requests)),
+                         ("stopped_error", "Srd1ChatError", 0, 0))
+        res, requests = self.run_cell(self.settings(), "cap", prior_spent_usd=5.0)
+        self.assertEqual((res.status, len(self.runs_of(res)), len(requests)), ("stopped_at_cap", 0, 0))
 
 
 class RefusalTests(Case):

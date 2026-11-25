@@ -158,6 +158,8 @@ def row_from_log(log_path, cell, report_dir):
         row["sub_rows"] = s["sub_rows"]
     if "measures_not_computed" in s:    # a Tier S AGT engine log (tiers_agt_log.py): the measures it leaves out, scores
         row.update(measures_not_computed=s["measures_not_computed"], scores=s.get("scores"))
+    if "no_result_by_cause" in s:       # the bench engines: run records with no result from a refusal or an unsent turn
+        row["no_result_by_cause"] = s["no_result_by_cause"]
     return row
 
 

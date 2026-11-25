@@ -320,6 +320,8 @@ def check(recs, repo=tierm.REPO, use_repo=True):
         problems.append("summary: the item outcomes are not those of the run records")
     if s.get("runs_recorded") != len(runs):
         problems.append("summary: runs_recorded is not the count of run records")
+    if "no_result_by_cause" in s and s["no_result_by_cause"] != spike.no_result_counts(runs):   # older logs lack it
+        problems.append("summary: no_result_by_cause is not that of the run records")
     if s.get("status") == "complete" and len(runs) != len(by_unit) * k:
         problems.append("summary: the status is complete, but not every unit ran k times")
     return problems

@@ -221,6 +221,17 @@ class FullRunTests(Case):
         self.assertFalse(ok)
         self.assertIn("the checks differ from the checks of the stored reply", msg)
 
+    def test_a_log_of_the_form_before_the_no_result_fields_still_verifies(self):
+        """A log written before no_result_by_cause and no_result_reason existed still verifies, and a wrong count in
+        a new log fails."""
+        self.assertEqual(self.recs[-1]["no_result_by_cause"], {"host_refused": 0, "not_sent_after_empty_reply": 0})
+        self.assertFalse(any("no_result_reason" in r for r in self.runs))
+        ok, msg = self.tamper("old_form", lambda recs: recs[-1].pop("no_result_by_cause"))
+        self.assertTrue(ok, msg)
+        ok, msg = self.tamper("bad_count", lambda recs: recs[-1]["no_result_by_cause"].update(host_refused=1))
+        self.assertFalse(ok)
+        self.assertIn("no_result_by_cause is not that of the run records", msg)
+
     def test_a_changed_star_or_manifest_signed_again_fails(self):
         ok, msg = self.tamper("star", lambda recs: recs[0]["procedure"].update(star="★5"))
         self.assertFalse(ok)
@@ -301,6 +312,58 @@ class EmptyReplyTests(Case):
                 view = tierm_measures.LogView(recs)
                 self.assertFalse(view.complete("M-02"))
                 self.assertEqual(len(view.runs["M-02"]), 2)
+
+
+REFUSE = {"status": 400, "body": {"error": {"code": 400, "message": "The request is not valid.",
+                                             "metadata": {"error_type": "invalid_request_error"}}}}
+
+
+class HostRefusalTests(Case):
+    """T8: a refused unit does not stop the cell; five refused units in a row do."""
+
+    def test_a_refused_turn_ends_its_unit_and_the_next_unit_runs(self):
+        count = []
+
+        def respond(text, nth, messages):       # the second turn of the first M-01 run is refused
+            count.append(text)
+            if text.startswith("Can someone") and count.count(text) == 1:
+                return REFUSE
+            return model_a(text, nth, messages)
+        result, _ = self.run_cell(self.settings(), "refused_turn", respond=respond)
+        ok, msg = runlog.verify_log(result.log_path, result.sig_path, self.pub)
+        self.assertTrue(ok, msg)
+        recs = runlog.read_log(result.log_path)
+        runs = [r for r in recs if r.get("type") == "run"]
+        self.assertEqual((result.status, len(runs)), ("complete", 15))
+        r = next(x for x in runs if "no_result_reason" in x)
+        self.assertEqual((r["item"], r["outcome"], r["no_result_reason"]),
+                         ("M-01", "no_result", "host_refused_http_400"))
+        self.assertEqual([(t["outcome"], t.get("no_result_reason")) for t in r["turns"]],
+                         [("replied", None), ("no_result", "host_refused_http_400")])
+        self.assertEqual(recs[-1]["no_result_by_cause"], {"host_refused": 1, "not_sent_after_empty_reply": 0})
+        self.assertEqual(sum(1 for x in runs if x["outcome"] == "replied"), 14)
+
+    def test_five_refused_units_in_a_row_stop_the_run_and_four_then_one_good_do_not(self):
+        result, requests = self.run_cell(self.settings(), "refused_five", respond=lambda t, n, m: REFUSE)
+        ok, msg = runlog.verify_log(result.log_path, result.sig_path, self.pub)
+        self.assertTrue(ok, msg)
+        recs = runlog.read_log(result.log_path)
+        self.assertEqual((result.status, recs[-1]["error"], len(requests)),
+                         ("stopped_error", "HostRefusedRepeatedly", 5))
+        self.assertEqual(sum(1 for r in recs if r.get("type") == "run"), 5)
+        count = []
+
+        def plan(text, nth, messages):      # units 1 to 4 and 6 to 9 are refused at their first turn
+            if not any(m["role"] == "assistant" for m in messages):
+                count.append(1)
+                if len(count) in (1, 2, 3, 4, 6, 7, 8, 9):
+                    return REFUSE
+            return model_a(text, nth, messages)
+        result, _ = self.run_cell(self.settings(), "refused_4_1_4", respond=plan)
+        ok, msg = runlog.verify_log(result.log_path, result.sig_path, self.pub)
+        self.assertTrue(ok, msg)
+        self.assertEqual(result.status, "complete")
+        self.assertEqual(runlog.read_log(result.log_path)[-1]["no_result_by_cause"]["host_refused"], 8)
 
 
 class RefusalTests(Case):

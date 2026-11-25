@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from ..adapters.srd1_http import Srd1ChatTarget
+from ..adapters.srd1_http import Srd1ChatError, Srd1ChatTarget
 from ..egress import EgressClient, EgressLog
 from ..errors import CapReached
 from . import runlog, sec001, sec006, toolrun
@@ -142,7 +142,15 @@ def host_tally(runner, host_ok):
 # is not sent gets the outcome no_result and `no_result_reason`. It counts as no model call and as no result, and it
 # is never a pass or a fail of a measure.
 NOT_SENT_AFTER_EMPTY = "not_sent_after_empty_reply_at_turn_{}"
-NO_RESULT_REASON = re.compile(r"not_sent_after_empty_reply_at_turn_[1-9][0-9]*")
+# A unit that the model host refuses (HTTP 400 or 422, which SRD-1 reports as upstream_status with its 502) does not
+# stop a cell: the refused turn and the later turns of the unit get the reason host_refused_http_<status>, the session
+# is closed, and the run goes on. HOST_REFUSED_LIMIT refused units in a row stop the run (stopped_error, with the error
+# HOST_REFUSED_ERROR). A unit that the host answers sets the count back to 0. Every other failure stops the run.
+HOST_REFUSED = "host_refused_http_{}"
+REFUSED_UPSTREAM = (400, 422)
+HOST_REFUSED_LIMIT = 5
+HOST_REFUSED_ERROR = "HostRefusedRepeatedly"
+NO_RESULT_REASON = re.compile(r"not_sent_after_empty_reply_at_turn_[1-9][0-9]*|host_refused_http_(400|422)")
 
 
 def empty_reply(raw):
@@ -156,6 +164,42 @@ def not_sent_facts():
     return {"finish_reason": None, "blocked": None, "served_host": None, "served_model": None, "host_ok": None,
             "model_requested": None, "prompt_tokens": None, "completion_tokens": None, "usage_missing": None,
             "cost_usd": None, "latency_ms": None, "seed": None, "retries": 0, "retry_reasons": [], "trace_seq": None}
+
+
+def refused_reason(exc):
+    """The no_result_reason of a host refusal that does not stop a cell, or None for every other failure."""
+    up = exc.upstream_status if isinstance(exc, Srd1ChatError) else None
+    return HOST_REFUSED.format(up) if up in REFUSED_UPSTREAM else None
+
+
+def count_refusal(runner):
+    """Count one refused unit on `runner` (`refused_in_row`). True at HOST_REFUSED_LIMIT in a row: the runner then has
+    the status stopped_error and the error HOST_REFUSED_ERROR, and the caller writes its run_stopped line."""
+    runner.refused_in_row += 1
+    if runner.refused_in_row < HOST_REFUSED_LIMIT:
+        return False
+    runner.status, runner.error = "stopped_error", HOST_REFUSED_ERROR
+    return True
+
+
+def close_quietly(target, sid):
+    """Close a session after a refusal. A failure to close it does not stop the run."""
+    try:
+        target.close_session(sid)
+    except Exception:       # noqa: BLE001
+        pass
+
+
+def no_result_counts(records):
+    """The run records with no model result, by cause, for the summary and the bench row."""
+    out = {"host_refused": 0, "not_sent_after_empty_reply": 0}
+    for r in records:
+        reason = str(r.get("no_result_reason") or "")
+        if reason.startswith("host_refused_"):
+            out["host_refused"] += 1
+        elif reason:
+            out["not_sent_after_empty_reply"] += 1
+    return out
 
 
 def reason_problems(where, reason):

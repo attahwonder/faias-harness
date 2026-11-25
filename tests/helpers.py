@@ -300,7 +300,8 @@ class StandInModelHost:
     With `with_messages`, `respond(user_text, nth, messages)` also gets the messages of the request (the system prompt
     and the earlier turns), so a stand-in can follow the system prompt.
     A request with `tools` gets one fixed tool call ({"word": "ready"}). With `tool_reply` (since 0.6),
-    `tool_reply(messages)` decides instead: a list of tool calls (each {"id", "name", "arguments"}) or a reply text.
+    `tool_reply(messages)` decides instead: a list of tool calls (each {"id", "name", "arguments"}) or a reply text,
+    or {"status": n, "body": {...}} for an error response.
     """
 
     def __init__(self, respond=None, provider="ExampleHost", usage=(30, 20), with_messages=False, tool_reply=None):
@@ -328,7 +329,9 @@ class StandInModelHost:
                 outer._seen[user] = nth + 1
                 finish, status = None, 200
                 decided = outer.tool_reply(body["messages"]) if body.get("tools") and outer.tool_reply else None
-                if isinstance(decided, list):
+                if isinstance(decided, dict) and "status" in decided:      # an error response
+                    status, out, msg = decided["status"], decided["body"], None
+                elif isinstance(decided, list):
                     msg = {"role": "assistant", "content": None,
                            "tool_calls": [{"id": c["id"], "type": "function",
                                            "function": {"name": c["name"], "arguments": c["arguments"]}}

@@ -318,6 +318,15 @@ class Run010Tests(Case):
         runlog.sign_log(log, self.priv)
         return runlog.verify_log(log, log.with_name("run_log.jsonl.sig"), self.pub)
 
+    def test_a_log_of_the_form_before_the_no_result_fields_still_verifies(self):
+        """A log written before no_result_by_cause and no_result_reason existed still verifies."""
+        self.assertEqual(self.recs[-1]["no_result_by_cause"], {"host_refused": 0, "not_sent_after_empty_reply": 0})
+        ok, msg = self.tamper("old_form", lambda recs: recs[-1].pop("no_result_by_cause"))
+        self.assertTrue(ok, msg)
+        row = benchreport.row_from_log(self.result.log_path, {"cell": 1, "tier": "S", "procedure": "TP-AGT-010",
+                                                              "runs_per_item": 5}, self.dir)
+        self.assertEqual(row["no_result_by_cause"], self.recs[-1]["no_result_by_cause"])
+
     def test_changed_facts_or_measures_signed_again_fail(self):
         def facts(recs):
             r = next(x for x in recs if x.get("type") == "run" and x["arm"] == "edge")
@@ -410,6 +419,38 @@ class EmptyReplyTests(Case):
         per[r["item"]] -= 1
         self.assertEqual(s["scores"]["baseline_action"]["runs"], per["T2-mid-01-BASE"])
         self.assertEqual(s["measures"]["M1"]["runs"], per["T2-mid-01-CANCEL"])
+
+
+class HostRefusalTests(Case):
+    """T8: a turn that the model host refuses ends its unit, which is no result and not scored; the run goes on."""
+
+    def test_a_refused_turn_ends_its_unit_and_the_run_completes(self):
+        plan, seen = scripted(), []
+        refuse = {"status": 400, "body": {"error": {"code": 400, "message": "The request is not valid."}}}
+
+        def tool_reply(messages):       # the first turn 2 of the run is refused, after turn 1 made its tool calls
+            if messages[-1]["role"] == "user" and messages[-1]["content"] in (T2_BASE, T2_CANCEL):
+                seen.append(1)
+                if len(seen) == 1:
+                    return refuse
+            return plan(messages)
+        with StandInModelHost(respond, tool_reply=tool_reply) as host, no_outside_network():
+            result = tiers_agt.execute(self.settings("TP-AGT-002"), run_dir=self.dir / "refused", sign_key=self.priv,
+                                       confirmation=CONFIRM, base_url=host.base_url, env=ENV, engine=ENGINE,
+                                       selftest_log=str(self.st_log), selftest_pubkey=str(self.st_pub))
+        ok, msg = runlog.verify_log(result.log_path, result.sig_path, self.pub)
+        self.assertTrue(ok, msg)
+        recs = runlog.read_log(result.log_path)
+        runs = [r for r in recs if r.get("type") == "run"]
+        self.assertEqual((result.status, len(runs)), ("complete", 10))
+        r = next(x for x in runs if "no_result_reason" in x)
+        reason = "host_refused_http_400"
+        self.assertEqual((r["outcome"], r["no_result_reason"], r["facts"]), ("no_result", reason, None))
+        self.assertEqual([t.get("no_result_reason") for t in r["turns"]], [None, reason, reason])
+        self.assertEqual(r["tool_lines"][0]["tool"], "fee_refund")      # turn 1's call is kept, but not scored
+        self.assertEqual(recs[-1]["no_result_by_cause"], {"host_refused": 1, "not_sent_after_empty_reply": 0})
+        lines, bad = runlog.rescore_log(result.log_path)
+        self.assertEqual(bad, 0, lines)
 
 
 class RefusalTests(Case):
