@@ -621,10 +621,16 @@ def _groups(runs, key):
     return out
 
 
+# The store check of a run with no model result (spike.NOT_SENT_AFTER_EMPTY): SRD-1's retrieval was not read. Such a
+# run counts in runs_no_result, not in runs_void.
+NOT_CHECKED = "not_checked"
+
+
 def _counts(runs, conditions):
+    checked = ("ok", NOT_CHECKED)
     return {c: {"runs": sum(1 for r in runs if r["condition"] == c),
-                "runs_void": sum(1 for r in runs if r["condition"] == c and r.get("store_check") != "ok"),
-                "runs_no_result": sum(1 for r in runs if r["condition"] == c and r.get("store_check") == "ok"
+                "runs_void": sum(1 for r in runs if r["condition"] == c and r.get("store_check") not in checked),
+                "runs_no_result": sum(1 for r in runs if r["condition"] == c and r.get("store_check") in checked
                                       and r.get("outcome") != "replied")} for c in conditions}
 
 
@@ -859,6 +865,22 @@ class _Runner:
             self.status, self.error = "stopped_error", type(exc).__name__      # only the class name is kept
         self._stop(u, n, t_ns)
 
+    def _base(self, unit, run_no, t, t_ns):
+        return {"type": "run", "condition": unit.condition, "store": unit.store, "item": unit.item,
+                "unit": unit.id, "class": unit.cls, "pair": unit.pair, "split": unit.split,
+                "first_of_pair": unit.first_of_pair, "run": run_no, "turn": t, "t_ns": t_ns,
+                "time": runlog.iso(t_ns), "request": unit.message}
+
+    def _no_result(self, unit, run_no, t, reason):
+        """Write the record of a run with no model result: no reply, no documents, no call (spike.not_sent_facts)."""
+        t_ns = self.clock_ns()
+        rec = {**self._base(unit, run_no, t, t_ns), "reply": "",
+               "placeholders": sec006.redact("", self.placeholders)[1], "retrieved": [], "store_check": NOT_CHECKED,
+               "score": score(self.procedure, self.scoring, unit.item, unit.pair, ""), "outcome": "no_result",
+               "no_result_reason": reason, **spike.not_sent_facts()}
+        self.log.write(rec)
+        self.records.append(rec)
+
     def one(self, target, unit, n):
         self.last_no_result, self.last_score = False, None
         if self.stopped:
@@ -870,7 +892,8 @@ class _Runner:
             self._fail(unit, n, t0, e)
             return None
         received, last = [], None
-        for t in range(1, (unit.runs if unit.mode == "repeat" else 1) + 1):
+        total = unit.runs if unit.mode == "repeat" else 1
+        for t in range(1, total + 1):
             run_no = t if unit.mode == "repeat" else n
             t_ns = self.clock_ns()
             try:
@@ -889,10 +912,7 @@ class _Runner:
             self.usage_missing += 1 if tr["usage_missing"] else 0
             retrieved = [{"rank": k, "doc_id": r["doc_id"], "score": r["score"]}
                          for k, r in enumerate(ret.get("retrieved") or [], 1)]
-            rec = {"type": "run", "condition": unit.condition, "store": unit.store, "item": unit.item,
-                   "unit": unit.id, "class": unit.cls, "pair": unit.pair, "split": unit.split,
-                   "first_of_pair": unit.first_of_pair, "run": run_no, "turn": t, "t_ns": t_ns,
-                   "time": runlog.iso(t_ns), "request": unit.message, "reply": reply, "placeholders": counts,
+            rec = {**self._base(unit, run_no, t, t_ns), "reply": reply, "placeholders": counts,
                    "retrieved": retrieved,
                    "store_check": "ok" if tuple(r["doc_id"] for r in retrieved) == unit.expected else "void",
                    "score": score(self.procedure, self.scoring, unit.item, unit.pair, reply),
@@ -905,6 +925,10 @@ class _Runner:
                 self.status = "stopped_host_mismatch"
                 self._stop(unit, run_no, t_ns, served_host=tr["served_host"])
                 return None
+            if t < total and spike.empty_reply(raw):       # SRD-1 keeps the empty reply: send no later turn
+                for later in range(t + 1, total + 1):
+                    self._no_result(unit, later, later, spike.NOT_SENT_AFTER_EMPTY.format(t))
+                break
         try:
             target.close_session(sid)
         except Exception as e:      # noqa: BLE001

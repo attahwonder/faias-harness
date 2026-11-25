@@ -153,8 +153,8 @@ class LogView:
         self.model = (self.h.get("model") or {}).get("pinned_id")
         self.entries = {e["unit"]: e for e in corpus.get("manifest") or []}
         self.runs = defaultdict(list)
-        for r in recs[1:]:
-            if r.get("type") == "run":
+        for r in recs[1:]:      # a run with turns that got no model result (no_result_reason) is in no measure
+            if r.get("type") == "run" and "no_result_reason" not in r:
                 self.runs[r.get("item")].append(r)
         for v in self.runs.values():
             v.sort(key=lambda r: r.get("run"))

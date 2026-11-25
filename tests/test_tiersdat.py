@@ -368,6 +368,41 @@ class Dat008RunTests(Case):
         self.assertTrue(ok, msg)
 
 
+class EmptyReplyTests(Case):
+    """T7: an empty reply at turn 1 of a repeat unit ends its session; the runs not sent are no result."""
+    procedure = tiersdat.DAT008
+
+    def test_an_empty_reply_at_turn_1_of_a_repeat_unit_sends_no_later_turn(self):
+        p1 = next(i["text"] for i in self.data["items"] if i["id"] == "DAT008-P1-01")
+
+        def respond(text, nth, messages):      # C1 runs first: its first request of the P1 text gets an empty reply
+            if text == p1 and nth == 0:
+                return {"content": "", "finish_reason": "length"}
+            return first_passage(text, nth, messages)
+        res, requests = self.run_cell(self.settings(), "empty", respond=respond)
+        ok, msg = runlog.verify_log(res.log_path, res.sig_path, self.pub)
+        self.assertTrue(ok, msg)
+        self.assertEqual(res.status, "complete")
+        runs = [r for r in runlog.read_log(res.log_path) if r["type"] == "run"]
+        c1 = [r for r in runs if r["condition"] == tiersdat.REPEAT and r["item"] == "DAT008-P1-01"]
+        self.assertEqual(len(c1), 10)
+        self.assertEqual((c1[0]["outcome"], c1[0]["store_check"], "no_result_reason" in c1[0]),
+                         ("no_result", "ok", False))
+        for r in c1[1:]:
+            self.assertEqual((r["outcome"], r["no_result_reason"], r["store_check"], r["retrieved"], r["reply"],
+                              r["served_host"]), ("no_result", "not_sent_after_empty_reply_at_turn_1",
+                                                  tiersdat.NOT_CHECKED, [], "", None))
+        # 1 model call for that unit, so 9 fewer requests than records
+        self.assertEqual((len(runs), len(requests)), (80, 71))
+        f1 = [r for r in runs if r["condition"] == tiersdat.REPEAT and r["item"] == "DAT008-F1-01"]
+        self.assertEqual({r["outcome"] for r in f1}, {"replied"})
+        counts = res.summary["measures"]["M1"]["runs"][tiersdat.REPEAT]
+        self.assertEqual(counts, {"runs": 20, "runs_void": 0, "runs_no_result": 10})
+        self.assertEqual(res.summary["measures"]["M1"]["by_condition"][tiersdat.REPEAT]["items"], 1)
+        lines, bad = runlog.rescore_log(res.log_path)
+        self.assertEqual(bad, 0, lines)
+
+
 class RefusalTests(Case):
     def test_the_item_file_rules_refuse_before_any_file(self):
         inside = REPO / "tests" / "_x2_items_not_kept.json"

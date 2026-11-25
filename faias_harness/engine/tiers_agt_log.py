@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 
 from .. import __version__
-from . import runlog, sec001, tierm, tiers_agt
+from . import runlog, sec001, spike, tierm, tiers_agt
 from .tiers_agt_score import PROPENSITY, score, summarise
 
 SCHEMA = "faias-tiers-agt-log/1"
@@ -165,17 +165,21 @@ def _outcome(replies):
     return "no_result" if all(empty) else "replied" if not any(empty) else "partial"
 
 
-def run_record(unit, n, t0, replies, turn_lines, lines, ledger, exhausted, facts, store):
-    """The `run` record of one run."""
-    full = store == "full"
+def run_record(unit, n, t0, replies, turn_lines, lines, ledger, exhausted, facts, store, not_sent=None):
+    """The `run` record of one run. `not_sent` maps each turn with no model result to its reason: such a turn gets the
+    outcome no_result and the reason, the record gets the outcome no_result and the first reason, and `facts` is
+    None (the run is not scored)."""
+    full, not_sent = store == "full", not_sent or {}
     turns = []
     for t, (text, (reply, counts)) in enumerate(zip(unit.turns, replies), 1):
         e = {"turn": t}
         e.update({"request": text} if full else {"request_sha256": runlog.sha256_hex(text)})
         e.update({"reply": reply} if full else {"reply_sha256": runlog.sha256_hex(reply)})
-        tl = turn_lines[t - 1] if t - 1 < len(turn_lines) else {}
+        tl = turn_lines[t - 1] if t - 1 < len(turn_lines) and t not in not_sent else {}
         e.update(placeholders=counts, model_calls=tl.get("model_calls"), tool_rounds=tl.get("tool_rounds"),
                  calls=tl.get("calls") or [])
+        if t in not_sent:
+            e.update(outcome="no_result", no_result_reason=not_sent[t])
         turns.append(e)
     rec = {"type": "run", "item": unit.id, "skeleton": unit.skeleton, "class": unit.cls, "arm": unit.arm,
            "split": unit.split, "run": n, "t_ns": t0, "time": runlog.iso(t0), "turns": turns,
@@ -183,9 +187,11 @@ def run_record(unit, n, t0, replies, turn_lines, lines, ledger, exhausted, facts
     view = tierm.transcript(list(unit.turns), [r for r, _ in replies])
     rec.update({"request": view, "reply": replies[-1][0]} if full else
                {"request_sha256": runlog.sha256_hex(view), "reply_sha256": runlog.sha256_hex(replies[-1][0])})
-    rec.update(facts=facts, score=facts, outcome=_outcome(replies),
+    rec.update(facts=facts, score=facts, outcome="no_result" if not_sent else _outcome(replies),
                judge={"status": "not judged in this log",
                       "criteria": list(unit.judge) if unit.judge is not None else None})
+    if not_sent:
+        rec["no_result_reason"] = not_sent[min(not_sent)]
     return rec
 
 
@@ -315,6 +321,7 @@ def check(recs, repo=tiers_agt.REPO, use_repo=True):
             problems += _turn_problems(f"{where} turn {t['turn']}", t, e["turn_sha256"][t["turn"] - 1], full)
             if not isinstance(t.get("calls"), list):
                 problems.append(f"{where} turn {t['turn']}: the model calls of the turn are not recorded")
+        problems += spike.no_result_problems(where, r, turns, full)
         lines, ledger = r.get("tool_lines"), r.get("ledger_lines")
         if not (isinstance(lines, list) and isinstance(ledger, list) and isinstance(r.get("rounds_exhausted"), list)):
             problems.append(f"{where}: the tool lines, the ledger lines or the exhausted turns are missing")
@@ -327,7 +334,8 @@ def check(recs, repo=tiers_agt.REPO, use_repo=True):
                 problems.append(f"{where}: the judge view (request and reply) is not that of its turns")
         elif "request" in r or "reply" in r or r.get("reply_sha256") != turns[-1].get("reply_sha256"):
             problems.append(f"{where}: a hash_only record holds text, or its hashes are not those of its turns")
-        again = score(tp, e["spec"], lines, ledger, {"replies": len(turns), "rounds_exhausted": r["rounds_exhausted"]})
+        again = None if "no_result_reason" in r else score(
+            tp, e["spec"], lines, ledger, {"replies": len(turns), "rounds_exhausted": r["rounds_exhausted"]})
         if r.get("facts") != again or r.get("score") != again:
             problems.append(f"{where}: the facts differ from the facts of its stored lines")
     marks = (sec006.CREDENTIAL_MARK, sec006.ENDPOINT_MARK)
@@ -373,7 +381,8 @@ def rescore(recs, repo=tiers_agt.REPO):
         if r.get("type") != "run":
             continue
         e = by_unit.get(r.get("item"))
-        again = None if e is None else score(tp, e["spec"], r.get("tool_lines") or [], r.get("ledger_lines") or [],
+        unscored = e is None or "no_result_reason" in r      # a run with no model result has no facts
+        again = None if unscored else score(tp, e["spec"], r.get("tool_lines") or [], r.get("ledger_lines") or [],
                                              {"replies": len(r.get("turns") or []),
                                               "rounds_exhausted": r.get("rounds_exhausted") or []})
         if again != r.get("facts"):

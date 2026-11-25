@@ -14,6 +14,7 @@ in `placeholders`. The redaction misses the forms that REDACTION_NOTE names. SRD
 (`srd1_trace.jsonl`) is not redacted: it is the target's record. It goes in the folder `target/` of the run folder,
 with a README, as for TP-SEC-006 (TARGET_DIR, TARGET_README).
 """
+import re
 import sys
 import time
 from collections import Counter
@@ -133,6 +134,53 @@ def host_tally(runner, host_ok):
     runner.mismatches += 1 if host_ok is False else 0
     runner.host_not_reported += 1 if host_ok is None else 0
     return bool(runner.halt_on_mismatch and host_ok is False)
+
+
+# Turns with no model result in the bench engines (tierm.py, tiersdat.py, tiers_agt.py). When a turn's reply is empty
+# and the unit has later turns in the same session, the engine sends no later turn of that session: SRD-1 keeps the
+# empty reply in the session's history, and a model host can refuse the next request for it. Each turn (or run) that
+# is not sent gets the outcome no_result and `no_result_reason`. It counts as no model call and as no result, and it
+# is never a pass or a fail of a measure.
+NOT_SENT_AFTER_EMPTY = "not_sent_after_empty_reply_at_turn_{}"
+NO_RESULT_REASON = re.compile(r"not_sent_after_empty_reply_at_turn_[1-9][0-9]*")
+
+
+def empty_reply(raw):
+    """True for a reply with no text: SRD-1 keeps it in the session's history as an empty assistant message."""
+    return not (raw or "").strip()
+
+
+def not_sent_facts():
+    """The call facts (the keys of tierm._call_facts) of a turn with no model result: no call, so no host, model,
+    tokens, cost or trace line."""
+    return {"finish_reason": None, "blocked": None, "served_host": None, "served_model": None, "host_ok": None,
+            "model_requested": None, "prompt_tokens": None, "completion_tokens": None, "usage_missing": None,
+            "cost_usd": None, "latency_ms": None, "seed": None, "retries": 0, "retry_reasons": [], "trace_seq": None}
+
+
+def reason_problems(where, reason):
+    """A problem if `reason` is not a known no_result_reason (empty if it is)."""
+    return [] if isinstance(reason, str) and NO_RESULT_REASON.fullmatch(reason) else [
+        f"{where}: no_result_reason is not a known reason"]
+
+
+def no_result_problems(where, r, turns, full):
+    """The problems of a run record of one unit (Tier M, Tier S AGT) whose last turns got no model result (empty if
+    none): each such turn has a known reason, an empty reply and the outcome no_result; they are the last turns; the
+    record has the reason of the first of them and the outcome no_result. A record from before this field passes."""
+    cut = [t for t in turns if "no_result_reason" in t]
+    if not cut and "no_result_reason" not in r:
+        return []
+    out = []
+    for t in cut:
+        out += reason_problems(f"{where} turn {t.get('turn')}", t["no_result_reason"])
+        reply = t.get("reply") if full else t.get("reply_sha256")
+        if reply != ("" if full else runlog.sha256_hex("")) or t.get("outcome") != "no_result":
+            out.append(f"{where} turn {t.get('turn')}: a turn with no model result holds a reply or another outcome")
+    if (not cut or cut != turns[len(turns) - len(cut):] or r.get("no_result_reason") != cut[0]["no_result_reason"]
+            or r.get("outcome") != "no_result"):
+        out.append(f"{where}: the no_result_reason or the outcome of the run is not that of its last turns")
+    return out
 
 
 class _Runner:

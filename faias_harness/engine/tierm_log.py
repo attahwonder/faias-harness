@@ -27,7 +27,7 @@ import re
 from pathlib import Path
 
 from .. import __version__
-from . import runlog, sec001, tierm
+from . import runlog, sec001, spike, tierm
 
 SCHEMA = "faias-tierm-log/1"
 LABEL = "uncalibrated scorer, not a finding; item outcomes, measure not computed; private item set, not in the repository"
@@ -151,7 +151,8 @@ def _inc(d, key):
 
 def outcomes(records):
     """The item outcomes of the run records, by split: runs, units, replies, the outcome of each run and, for each
-    check, the replies that matched (a pattern check) or the count of each value and route (a decision check)."""
+    check, the replies that matched (a pattern check) or the count of each value and route (a decision check). A turn
+    with no model result (`no_result_reason`) is not a reply and has no check result here."""
     out, units = {}, {}
     for r in records:
         sp = str(r.get("split"))
@@ -160,6 +161,8 @@ def outcomes(records):
         b["runs"] += 1
         _inc(b["run_outcomes"], r.get("outcome"))
         for t in r.get("turns") or []:
+            if "no_result_reason" in t:
+                continue
             b["replies"] += 1
             for name, res in sorted((t.get("checks") or {}).items()):
                 c = b["checks"].setdefault(name, {})
@@ -293,6 +296,7 @@ def check(recs, repo=tierm.REPO, use_repo=True):
             continue
         for t in turns:
             problems += _turn_problems(f"{where} turn {t['turn']}", t, e, full, checks, e["checks"])
+        problems += spike.no_result_problems(where, r, turns, full)
         if full:
             replies = [t.get("reply") for t in turns]
             view = tierm.transcript([t.get("request") for t in turns], replies)

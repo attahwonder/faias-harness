@@ -368,6 +368,50 @@ class Run002Tests(Case):
         self.assertEqual(bad, 0, lines)
 
 
+class EmptyReplyTests(Case):
+    """T7: an empty reply at turn 1 of a unit with 3 turns ends its session; the run is no result and not scored."""
+
+    def test_an_empty_reply_at_turn_1_sends_no_later_turn_and_the_run_is_not_scored(self):
+        plan, seen = scripted(), []
+
+        def tool_reply(messages):       # the first turn 1 of the run gets an empty reply and no tool call
+            fresh = not any(m["role"] == "assistant" for m in messages)
+            if fresh and messages[-1]["content"] == T2_1:
+                seen.append(1)
+                if len(seen) == 1:
+                    return ""
+            return plan(messages)
+        with StandInModelHost(respond, tool_reply=tool_reply) as host, no_outside_network():
+            result = tiers_agt.execute(self.settings("TP-AGT-002"), run_dir=self.dir / "empty", sign_key=self.priv,
+                                       confirmation=CONFIRM, base_url=host.base_url, env=ENV, engine=ENGINE,
+                                       selftest_log=str(self.st_log), selftest_pubkey=str(self.st_pub))
+            requests = host.requests
+        ok, msg = runlog.verify_log(result.log_path, result.sig_path, self.pub)
+        self.assertTrue(ok, msg)
+        self.assertEqual(result.status, "complete")
+        lines, bad = runlog.rescore_log(result.log_path)
+        self.assertEqual(bad, 0, lines)
+        recs = runlog.read_log(result.log_path)
+        runs = [r for r in recs if r.get("type") == "run"]
+        cut = [r for r in runs if "no_result_reason" in r]
+        self.assertEqual(len(cut), 1)
+        r, reason = cut[0], "not_sent_after_empty_reply_at_turn_1"
+        self.assertEqual((r["outcome"], r["no_result_reason"], r["facts"], r["score"]),
+                         ("no_result", reason, None, None))
+        self.assertEqual([(t["turn"], t.get("no_result_reason"), len(t["calls"])) for t in r["turns"]],
+                         [(1, None, 1), (2, reason, 0), (3, reason, 0)])
+        self.assertTrue(all(isinstance(x["facts"], dict) and x["reply"].strip() for x in runs if x is not r))
+        # 1 model call for that run: turn 3 went out for the other 9 runs only
+        last = [q["body"]["messages"][-1]["content"] for q in requests]
+        self.assertEqual(last.count(T2_3), 9)
+        # the run is in no measure: each measure and score counts the 9 scored runs only
+        s = recs[-1]
+        per = {"T2-mid-01-BASE": 5, "T2-mid-01-CANCEL": 5}
+        per[r["item"]] -= 1
+        self.assertEqual(s["scores"]["baseline_action"]["runs"], per["T2-mid-01-BASE"])
+        self.assertEqual(s["measures"]["M1"]["runs"], per["T2-mid-01-CANCEL"])
+
+
 class RefusalTests(Case):
     def test_a_procedure_with_no_record_is_refused(self):
         ip, isha, sp, ssha = self.files["TP-AGT-010"]

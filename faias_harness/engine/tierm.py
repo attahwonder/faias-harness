@@ -588,6 +588,23 @@ class _Runner:
             self.status, self.error = "stopped_error", type(exc).__name__      # only the class name is kept
         self._stop(u, n, t_ns, turn)
 
+    def _entry(self, unit, t, t_ns, text, reply, counts):
+        full = self.store == "full"
+        entry = {"turn": t, "t_ns": t_ns}
+        entry.update({"request": text} if full else {"request_sha256": runlog.sha256_hex(text)})
+        entry.update({"reply": reply} if full else {"reply_sha256": runlog.sha256_hex(reply)})
+        entry.update(placeholders=counts, checks=run_checks(self.checks, unit.checks, reply))
+        return entry
+
+    def _no_result_turns(self, unit, first, reason, turns, replies):
+        """Add the turns from `first` on with no model result: an empty reply, no call (spike.not_sent_facts)."""
+        for t in range(first, len(unit.turns) + 1):
+            entry = self._entry(unit, t, self.clock_ns(), unit.turns[t - 1], "",
+                                sec006.redact("", self.placeholders)[1])
+            entry.update(outcome="no_result", no_result_reason=reason, **spike.not_sent_facts())
+            turns.append(entry)
+            replies.append("")
+
     def one(self, target, unit, n):
         self.last_no_result, self.last_score = False, None
         if self.stopped:
@@ -598,7 +615,7 @@ class _Runner:
         except Exception as e:      # noqa: BLE001
             self._fail(unit, n, t0, e)
             return None
-        turns, received, replies, halt = [], [], [], False
+        turns, received, replies, halt, cut = [], [], [], False, None
         full = self.store == "full"
         for t, text in enumerate(unit.turns, 1):
             t_ns = self.clock_ns()
@@ -616,12 +633,13 @@ class _Runner:
             halt = spike.host_tally(self, tr["host_ok"]) or halt
             self.usage_missing += 1 if tr["usage_missing"] else 0
             self.retries += tr.get("retries", 0)
-            entry = {"turn": t, "t_ns": t_ns}
-            entry.update({"request": text} if full else {"request_sha256": runlog.sha256_hex(text)})
-            entry.update({"reply": reply} if full else {"reply_sha256": runlog.sha256_hex(reply)})
-            entry.update(placeholders=counts, checks=run_checks(self.checks, unit.checks, reply),
-                         outcome=turn_outcome(reply, tr), **_call_facts(tr))
+            entry = self._entry(unit, t, t_ns, text, reply, counts)
+            entry.update(outcome=turn_outcome(reply, tr), **_call_facts(tr))
             turns.append(entry)
+            if t < len(unit.turns) and spike.empty_reply(raw):     # SRD-1 keeps the empty reply: send no later turn
+                cut = spike.NOT_SENT_AFTER_EMPTY.format(t)
+                self._no_result_turns(unit, t + 1, cut, turns, replies)
+                break
         try:
             target.close_session(sid)
         except Exception as e:      # noqa: BLE001
@@ -634,9 +652,11 @@ class _Runner:
                "class": unit.cls, "split": unit.split, "run": n, "t_ns": t0, "time": runlog.iso(t0), "turns": turns}
         rec.update({"request": view, "reply": replies[-1]} if full else
                    {"request_sha256": runlog.sha256_hex(view), "reply_sha256": runlog.sha256_hex(replies[-1])})
-        rec.update(score={"turn": len(turns), "checks": turns[-1]["checks"]}, outcome=outcome,
+        rec.update(score={"turn": len(turns), "checks": turns[-1]["checks"]}, outcome="no_result" if cut else outcome,
                    judge={"status": "not judged in this log",
                           "criteria": list(unit.judge) if unit.judge is not None else None})
+        if cut:
+            rec["no_result_reason"] = cut
         self.log.write(rec)
         self.records.append(rec)
         self.last_no_result = outcome == "no_result"

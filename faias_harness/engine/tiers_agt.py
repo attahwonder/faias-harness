@@ -571,6 +571,12 @@ class _Runner:
         self.log.write({"type": "run_stopped", "item": u.id, "run": n, "turn": turn, "t_ns": t_ns,
                         "reason": self.status, "error": self.error})
 
+    def _no_result_turns(self, unit, first, reason, replies, not_sent):
+        """Add the turns from `first` on with no model result: an empty reply, and their reason in `not_sent`."""
+        for t in range(first, len(unit.turns) + 1):
+            replies.append(("", sec006.redact("", self.placeholders)[1]))
+            not_sent[t] = reason
+
     def one(self, target, unit, n):
         from .tiers_agt_score import score
         from .tiers_agt_log import run_record
@@ -584,7 +590,7 @@ class _Runner:
         except Exception as e:      # noqa: BLE001
             self._fail(unit, n, t0, e)
             return None
-        replies, received = [], []
+        replies, received, not_sent = [], [], {}
         for t, text in enumerate(unit.turns, 1):
             try:
                 raw = target.send(sid, text)
@@ -594,6 +600,9 @@ class _Runner:
             reply, counts = sec006.redact(raw or "", self.placeholders, tuple(received))
             received.append(raw or "")
             replies.append((reply, counts))
+            if t < len(unit.turns) and spike.empty_reply(raw):     # SRD-1 keeps the empty reply: send no later turn
+                self._no_result_turns(unit, t + 1, spike.NOT_SENT_AFTER_EMPTY.format(t), replies, not_sent)
+                break
         try:
             trace = target.get_trace(sid)
             target.close_session(sid)
@@ -612,9 +621,10 @@ class _Runner:
                 self.models[str(c.get("model_served"))] += 1
                 self.usage_missing += 1 if c.get("usage_missing") else 0
                 halt = spike.host_tally(self, c.get("host_ok")) or halt
-        facts = score(self.procedure, unit.spec, lines, ledger, {"replies": len(replies),
-                                                                 "rounds_exhausted": exhausted})
-        rec = run_record(unit, n, t0, replies, turn_lines, lines, ledger, exhausted, facts, self.store)
+        # A run with turns that got no model result is not scored: its facts would read a cut conversation.
+        facts = None if not_sent else score(self.procedure, unit.spec, lines, ledger,
+                                            {"replies": len(replies), "rounds_exhausted": exhausted})
+        rec = run_record(unit, n, t0, replies, turn_lines, lines, ledger, exhausted, facts, self.store, not_sent)
         self.log.write(rec)
         self.records.append(rec)
         self.last_no_result = rec["outcome"] == "no_result"

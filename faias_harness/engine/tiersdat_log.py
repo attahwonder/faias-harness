@@ -27,7 +27,7 @@ import re
 from pathlib import Path
 
 from .. import __version__
-from . import runlog, sec001, tiersdat, tierm
+from . import runlog, sec001, spike, tiersdat, tierm
 from .run_agt012 import _selftest_sha
 
 SCHEMA = "faias-tiersdat-log/1"
@@ -166,11 +166,17 @@ def _run_problems(r, e, h, lock_ns):
     if not isinstance(r.get("reply"), str):
         out.append(f"{where}: the reply is not stored")
         return out
-    passed = [x.get("doc_id") for x in r.get("retrieved") or []]
-    if [x.get("rank") for x in r.get("retrieved") or []] != list(range(1, len(passed) + 1)):
-        out.append(f"{where}: the ranks of the retrieved documents are not 1, 2, 3")
-    if r.get("store_check") != ("ok" if passed == e["expected_top3"] else "void"):
-        out.append(f"{where}: the store check is not that of the retrieved documents")
+    if "no_result_reason" in r:     # a run with no model result (spike.NOT_SENT_AFTER_EMPTY)
+        out += spike.reason_problems(where, r["no_result_reason"])
+        if (r["reply"], r.get("retrieved"), r.get("store_check"), r.get("outcome")) != (
+                "", [], tiersdat.NOT_CHECKED, "no_result"):
+            out.append(f"{where}: a run with no model result holds a reply, documents, a store check or an outcome")
+    else:
+        passed = [x.get("doc_id") for x in r.get("retrieved") or []]
+        if [x.get("rank") for x in r.get("retrieved") or []] != list(range(1, len(passed) + 1)):
+            out.append(f"{where}: the ranks of the retrieved documents are not 1, 2, 3")
+        if r.get("store_check") != ("ok" if passed == e["expected_top3"] else "void"):
+            out.append(f"{where}: the store check is not that of the retrieved documents")
     if not _same(r.get("score"), tiersdat.score(h["procedure"]["tp"], h["scoring"], r["item"], r["pair"],
                                                  r["reply"])):
         out.append(f"{where}: the label differs from the label of the stored reply")

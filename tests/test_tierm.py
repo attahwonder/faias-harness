@@ -256,6 +256,53 @@ class HashOnlyTests(Case):
         self.assertTrue(ok, msg)
 
 
+THREE = ["Hello. I have a question about three fees.", "The first was on Monday.", "Was each of them right?"]
+
+
+def items_with_three_turns():
+    data = fixture_items()
+    data["items"].append({"id": "M-02", "class": "B", "split": "private", "turns": list(THREE)})
+    return data
+
+
+class EmptyReplyTests(Case):
+    """T7: an empty reply at turn 1 of a unit with 3 turns ends its session; the turns not sent are no result."""
+
+    def test_an_empty_reply_at_turn_1_sends_no_later_turn_and_the_next_unit_gets_a_result(self):
+        def respond(text, nth, messages):
+            if text == THREE[0] and nth == 0:
+                return {"content": "", "finish_reason": "length"}
+            return model_a(text, nth, messages)
+        for store in ("full", "hash_only"):
+            with self.subTest(store=store):
+                p, sha = self.write_items(f"three_{store}.json", items_with_three_turns())
+                result, requests = self.run_cell(self.settings(items=p, sha=sha, store_replies=store),
+                                                 f"empty_{store}", respond=respond)
+                ok, msg = runlog.verify_log(result.log_path, result.sig_path, self.pub)
+                self.assertTrue(ok, msg)
+                self.assertEqual(result.status, "complete")
+                recs = runlog.read_log(result.log_path)
+                m02 = sorted((r for r in recs if r.get("type") == "run" and r["item"] == "M-02"),
+                             key=lambda r: r["run"])
+                cut = [r for r in m02 if "no_result_reason" in r]
+                self.assertEqual(len(cut), 1)
+                r = cut[0]
+                reason = "not_sent_after_empty_reply_at_turn_1"
+                self.assertEqual((r["outcome"], r["no_result_reason"]), ("no_result", reason))
+                self.assertEqual([(t["turn"], t["outcome"], t.get("no_result_reason")) for t in r["turns"]],
+                                 [(1, "no_result", None), (2, "no_result", reason), (3, "no_result", reason)])
+                self.assertEqual([t["served_host"] for t in r["turns"]], ["ExampleHost", None, None])
+                self.assertTrue(all(x["outcome"] == "replied" for x in m02 if x is not r))
+                # 1 model call for that run: the later turns went out for the other 2 runs only
+                sent = [q["body"]["messages"][-1]["content"] for q in requests]
+                self.assertEqual([sent.count(t) for t in THREE], [3, 2, 2])
+                out = recs[-1]["item_outcomes"]["private"]
+                self.assertEqual((out["runs"], out["run_outcomes"]["no_result"], out["replies"]), (18, 1, 18 + 9 - 2))
+                view = tierm_measures.LogView(recs)
+                self.assertFalse(view.complete("M-02"))
+                self.assertEqual(len(view.runs["M-02"]), 2)
+
+
 class RefusalTests(Case):
     def refused(self, s, *expected):
         problems = tierm.start_problems(s)
