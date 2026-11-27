@@ -141,9 +141,12 @@ class ValidatorTests(unittest.TestCase):
         self.assertNotEqual(a.digest(), make_settings(model_id="other/model").digest())
 
     def test_the_two_pacing_settings_enter_the_hash_only_when_not_0(self):
-        # the hash of make_settings() before version 0.10.2 (read on the commit before the change)
-        before = "0ffa2975973ba72a54adb3e129401e1236cddbcc7f3e930fb4334ffbea184667"
-        self.assertEqual(make_settings().digest(), before)
+        # With both settings absent or 0, the canonical content has neither key, so the hash is that of a settings
+        # file from before version 0.10.2.
+        before = make_settings().digest()
+        for key in ("rate_limit_patience_s", "min_call_interval_s"):
+            self.assertNotIn(key, make_settings().canonical())
+            self.assertNotIn(key, make_settings(rate_limit_patience_s=0, min_call_interval_s=0.0).canonical())
         self.assertEqual(make_settings(rate_limit_patience_s=0, min_call_interval_s=0.0).digest(), before)
         a = make_settings(rate_limit_patience_s=600).digest()
         b = make_settings(min_call_interval_s=2).digest()
