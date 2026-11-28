@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.10.2 (the date is set at the push)
+## 0.10.2 (28 November 2026)
 
 This release makes a bench run more robust against two faults of a model host. A private bench run met both. In the first fault, the host answered HTTP 429 (rate limit) more than five times in a row, and the cell stopped. In the second fault, a reply was empty, the host refused the next turn of the same session with HTTP 400, and the cell stopped. No log or result of that run is in this repository, and no result is a finding.
 
